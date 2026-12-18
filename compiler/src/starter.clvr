@@ -1,0 +1,55 @@
+package i18n.compiler
+
+import i18n.*
+import std.strings.*
+
+// Project starter scaffolding & package-name validation for `clever-i18n init`.
+
+private fun formatPackageNameError(packageName: &String, error: &PackageNameError): String =
+  when (error) {
+    PackageNameError.Empty -> "package name must not be empty"
+    is PackageNameError.InvalidSegment ->
+      "package `$packageName` contains invalid or reserved CleverLang identifier segment `${error.segment}`"
+    PackageNameError.ReservedSelfPrefix ->
+      "package `$packageName` cannot start with reserved CleverLang 0.2.0 package prefix `self`"
+  }
+
+fun validatePackageName(packageName: &String): Result<Unit, String> {
+  val result = checkPackageName(packageName)
+  when (result) {
+    is Ok -> Ok(())
+    is Err -> Err(formatPackageNameError(packageName, result.error))
+  }
+}
+
+fun buildStarterConfig(
+  canonicalLocale: &String,
+  hasPackageName: Bool,
+  packageName: &String
+): String {
+  var builder = stringBuilder()
+  builder.add("[i18n]\ndefault_locale = \"")
+  builder.add(canonicalLocale)
+  builder.add("\"\nlocales = [\"")
+  builder.add(canonicalLocale)
+  builder.add("\"]\nlocales_dir = \"locales\"\nuse_isolating = true\nmissing_key_policy = \"fallback\"\n\n[codegen]\n")
+  if (hasPackageName) {
+    builder.add("package = \"")
+    builder.add(packageName)
+    builder.add("\"\n")
+  }
+  builder.add("output = \"src/i18n.clvr\"\nlocale_enum = \"AppLocale\"\n")
+  builder.build()
+}
+
+fun buildStarterFtl(language: &String): String {
+  val categories = validCardinalCategories(language)
+  val hasOne = containsPluralCategory(categories, PluralCategory.One)
+  var builder = stringBuilder()
+  builder.add("-brand = CleverLang\n\napp-title = { -brand }\nwelcome = Welcome to { -brand }, { \$name }!\n\nitems-count = { \$count ->\n    [0] No items\n")
+  if (hasOne) {
+    builder.add("    [one] One item\n")
+  }
+  builder.add("   *[other] { \$count } items\n}\n")
+  builder.build()
+}

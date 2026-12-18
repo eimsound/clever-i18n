@@ -1,0 +1,11 @@
+[i18n]
+default_locale = "en"
+locales = ["en", "de", "ru", "zh-Hans"]
+locales_dir = "locales"
+use_isolating = true
+missing_key_policy = "error"
+
+[codegen]
+package = "example.l2"
+output = "src/i18n.clvr"
+locale_enum = "AppLocale"

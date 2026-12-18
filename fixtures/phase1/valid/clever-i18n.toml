@@ -1,0 +1,11 @@
+[i18n]
+default_locale = "en"
+locales = ["en", "zh-Hans"]
+locales_dir = "locales"
+use_isolating = true
+missing_key_policy = "error"
+
+[codegen]
+package = "fixture.valid"
+output = "l10n.clvr"
+locale_enum = "FixtureLocale"

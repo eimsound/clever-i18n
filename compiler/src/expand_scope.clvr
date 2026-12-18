@@ -1,0 +1,521 @@
+package i18n.compiler
+
+// Expander state: term environments, entry lookup, cycle/depth detection (`E3002`/`E3007`),
+// and inlined-element merging.
+
+const MAX_EXPANSION_DEPTH: U64 = 32u64
+
+// Fluent's `MAX_PLACEABLES` (fluent-bundle `resolver/pattern.rs`): formatting one message value or
+// attribute may write at most this many placeables, counting those of every message and term it
+// references. Fluent fails at the 101st; exactly 100 is fine.
+const MAX_PLACEABLES: U64 = 100u64
+
+// Static messages up to this byte length are inlined into callers so static-only messages stay
+// zero-allocation string literals; larger static messages and all dynamic messages are called.
+const INLINE_STATIC_MAX_BYTES: U64 = 256u64
+
+// ---- Term env & canonical node keys ----
+
+data TermEnv(val keys: StrU64Index, val values: Buf<RawLiteral>)
+
+private fun termEnvEmpty(): TermEnv = TermEnv(strIndexNew(), Buf<RawLiteral>())
+
+internal fun buildTermEnv(arguments: &Buf<RawNamedArg>): TermEnv {
+  var keys = strIndexNew()
+  var values = Buf<RawLiteral>()
+  for (i in 0u64 until arguments.len) {
+    val name = arguments[i].name.share()
+    val literal = cloneRawLiteral(arguments[i].value)
+    val previousOption = strIndexGet(keys, name)
+    when (previousOption) {
+      is Some -> { values[previousOption.value] = literal }
+      None -> {
+        strIndexInsert(keys, name, values.len)
+        values.push(literal)
+      }
+    }
+  }
+  TermEnv(keys, values)
+}
+
+private fun escapeDebugStr(text: &String): String {
+  val bytes = text.utf8
+  var output = Bytes.withCapacity(bytes.len + 2u64)
+  output.push(34u8)
+  for (i in 0u64 until bytes.len) {
+    val byte = bytes[i]
+    if (byte == 34u8) {
+      output.append(b"\\\"")
+    } else if (byte == 92u8) {
+      output.append(b"\\\\")
+    } else if (byte == 10u8) {
+      output.append(b"\\n")
+    } else if (byte == 13u8) {
+      output.append(b"\\r")
+    } else if (byte == 9u8) {
+      output.append(b"\\t")
+    } else {
+      // Copied bytewise: a multi-byte character is only valid UTF-8 as a whole.
+      output.push(byte)
+    }
+  }
+  output.push(34u8)
+  String(output)
+}
+
+private fun formatTermArgValue(literal: &RawLiteral): String = when (literal) {
+  is RawLiteral.Str -> escapeDebugStr(literal.value)
+  is RawLiteral.Num -> literal.raw.share()
+}
+
+internal fun formatMessageNode(name: &String, hasAttribute: Bool, attribute: &String): String =
+  if (hasAttribute) { "$name.$attribute" } else { name.share() }
+
+internal fun formatTermNode(
+  name: &String,
+  hasAttribute: Bool,
+  attribute: &String,
+  environment: &TermEnv,
+): String {
+  var builder = stringBuilder()
+  builder.add("-")
+  builder.add(name)
+  if (hasAttribute) {
+    builder.add(".")
+    builder.add(attribute)
+  }
+  val order = strIndexSortedPositions(environment.keys)
+  if (order.len > 0u64) {
+    builder.add("(")
+    for (i in 0u64 until order.len) {
+      if (i > 0u64) { builder.add(", ") }
+      val position = order[i]
+      val key = environment.keys.keys[position].share()
+      val valueIndex = environment.keys.values[position]
+      builder.add(key)
+      builder.add(": ")
+      builder.add(formatTermArgValue(environment.values[valueIndex]))
+    }
+    builder.add(")")
+  }
+  builder.build()
+}
+
+// ---- Element / annotation merging helpers ----
+
+private fun cloneInlinedElem(element: &InlinedElement): InlinedElement = when (element) {
+  is InlinedElement.Text -> InlinedElement.Text(element.start, element.end)
+  is InlinedElement.VarRef -> InlinedElement.VarRef(element.name.share(), element.span)
+  is InlinedElement.Select -> InlinedElement.Select(element.selectIndex)
+  is InlinedElement.FormatNumber -> InlinedElement.FormatNumber(element.formatIndex)
+  is InlinedElement.FormatDateTime -> InlinedElement.FormatDateTime(element.formatIndex)
+  is InlinedElement.MessageRef -> InlinedElement.MessageRef(element.referenceIndex)
+}
+
+internal fun staticTextRange(inlinedArena: &InlinedArena, patternIndex: U64): ArenaRange? {
+  val elements = inlinedArena.patterns[patternIndex].elements
+  if (elements.start == elements.end) { return Some(ArenaRange(0u64, 0u64)) }
+  if (elements.end - elements.start == 1u64) {
+    return singleTextElemRange(inlinedArena.elements[elements.start])
+  }
+  null
+}
+
+private fun singleTextElemRange(element: &InlinedElement): ArenaRange? = when (element) {
+  is InlinedElement.Text -> Some(ArenaRange(element.start, element.end))
+  else -> null
+}
+
+internal fun extractStaticText(inlinedArena: &InlinedArena, patternIndex: U64): String? {
+  val range = staticTextRange(inlinedArena, patternIndex) ?: return null
+  if (range.start == range.end) { return Some("") }
+  Some(sliceStringBytes(inlinedArena.text, range.start, range.end))
+}
+
+// ---- Static Expander ----
+
+// Memoized per-locale expansion result for one message value or attribute.
+data MemoMessageEntry(
+  val patternIndex: U64,
+  val targetLocaleIndex: U64,
+  val worstPlaceables: U64, // capped at MAX_PLACEABLES + 1
+  val maximumReferenceDepth: U64,
+  val hasStaticText: Bool,
+  val staticRange: ArenaRange, // byte range inside `inlinedArena.text` when `hasStaticText`
+  val ownCombinedAnnotations: MessageAnnotations,
+  val scopedPropagatedAnnotations: MessageAnnotations,
+  val usedDefaultPlural: Bool,
+  val stopped: Bool,
+)
+
+// `placeables` counts the placeables Fluent would write on the costliest path through the entry
+// being expanded so far: a select whose selector is only known at run time takes its costliest
+// variant, one decided at compile time only the winning variant. With `limitPlaceables`, going
+// past `MAX_PLACEABLES` sets `tooManyPlaceables` and `stopped`; a stopped expansion adds nothing
+// more and unwinds to the entry.
+data ExpanderState(
+  val localeTag: String,
+  val useIsolating: Bool,
+  val fallbackChainIndices: Buf<U64>,
+  val visiting: Buf<String>,
+  val visitingIsTerm: Buf<Bool>,
+  val poisoned: StrU64Index,
+  val visitedTerms: StrU64Index,
+  val probedTerms: StrU64Index,
+  val messageCacheIndex: StrU64Index,
+  val messageCache: Buf<MemoMessageEntry>,
+  val placeables: U64,
+  val limitPlaceables: Bool,
+  val tooManyPlaceables: Bool,
+  val stopped: Bool,
+  val maximumDepthSeen: U64,
+  val depthOrCycleHit: Bool,
+)
+
+internal fun saturatingAddPlaceables(left: U64, right: U64): U64 {
+  val limit = MAX_PLACEABLES + 1u64
+  if (left >= limit || right >= limit - left) { limit } else { left + right }
+}
+
+// Starts counting placeables for a new entry.
+internal fun startEntry(state: &mut ExpanderState, limitPlaceables: Bool) {
+  state.placeables = 0u64
+  state.limitPlaceables = limitPlaceables
+  state.tooManyPlaceables = false
+  state.stopped = false
+  state.maximumDepthSeen = 0u64
+  state.depthOrCycleHit = false
+}
+
+// Counts one placeable written on the current path. False once there are more than
+// `MAX_PLACEABLES`, which also stops the entry.
+internal fun countPlaceable(state: &mut ExpanderState): Bool {
+  state.placeables = saturatingAddPlaceables(state.placeables, 1u64)
+  if (state.limitPlaceables && state.placeables > MAX_PLACEABLES) {
+    state.tooManyPlaceables = true
+    state.stopped = true
+    return false
+  }
+  true
+}
+
+data EvalScope(
+  val isTerm: Bool,
+  val termLabel: String,
+  val environment: TermEnv,
+  val allowUnboundVariable: Bool,
+  val needStaticText: Bool,
+)
+
+internal fun messageScope(): EvalScope = EvalScope(false, "", termEnvEmpty(), false, false)
+
+// Where a pattern is being expanded: its source file, language, variable scope, and the message's
+// unscoped `@plural` default (always absent inside a term scope).
+data PatternSite(
+  val hasFile: Bool,
+  val file: String,
+  val language: String,
+  val scope: EvalScope,
+  val hasDefaultPlural: Bool,
+  val defaultPluralKind: PluralKind,
+)
+
+// Accumulates the expansion of one pattern. Adjacent text is joined in `text` and becomes an
+// element once anything else follows it. With `shareText`, long text is shared with equal text
+// already in the arena; without, as for a term about to be spliced into what references it, it is
+// not worth looking up.
+data PatternBuilder(
+  val elements: Buf<InlinedElement>,
+  val text: Buf<U8>,
+  val propagated: MessageAnnotations,
+  val usedDefaultPlural: Bool,
+  val shareText: Bool,
+)
+
+fun patternBuilderNew(capacity: U64, shareText: Bool): PatternBuilder = PatternBuilder(
+  Buf<InlinedElement>.withCapacity(capacity),
+  Bytes(),
+  messageAnnotationsEmpty(),
+  false,
+  shareText,
+)
+
+impl PatternBuilder {
+  fun addText(&mut this, text: &Bytes) {
+    this.text.append(text)
+  }
+
+  // Moves the pending text into `inlinedArena`, or refers to the same long text already there.
+  fun endText(&mut this, inlinedArena: &mut InlinedArena) {
+    if (this.text.len == 0u64) { return }
+    val range = inlinedArena.appendText(this.text, this.shareText)
+    this.elements.push(InlinedElement.Text(range.start, range.end))
+    this.text.truncate(0u64)
+  }
+
+  fun add(&mut this, inlinedArena: &mut InlinedArena, element: InlinedElement) {
+    this.endText(inlinedArena)
+    this.elements.push(element)
+  }
+
+  // Appends the elements of pattern `patternIndex` and frees it. The pattern must be the one expanded
+  // last, with no other reference to it.
+  fun splice(&mut this, inlinedArena: &mut InlinedArena, patternIndex: U64) {
+    val source = inlinedArena.patterns[patternIndex].elements
+    for (i in source.start until source.end) {
+      val element = cloneInlinedElem(inlinedArena.elements[i])
+      when (element) {
+        is InlinedElement.Text -> {
+          this.text.append(inlinedArena.text.sub(element.start, element.end - element.start))
+        }
+        else -> {
+          this.endText(inlinedArena)
+          this.elements.push(element)
+        }
+      }
+    }
+    inlinedArena.freeLastPattern(patternIndex)
+  }
+}
+
+data ExpandedOutput(
+  val patternIndex: U64,
+  val propagatedAnnotations: MessageAnnotations,
+  val usedDefaultPlural: Bool,
+)
+
+enum MsgLookupRes {
+  Found(
+    val localeIndex: U64,
+    val messageIndex: U64,
+    val patternIndex: U64,
+    val language: String,
+  ),
+  AttributeOnly(val firstAvailableAttribute: String),
+  MissingAttr,
+  MissingMsg,
+}
+
+enum TermLookupRes {
+  Found(
+    val localeIndex: U64,
+    val termIndex: U64,
+    val patternIndex: U64,
+    val language: String,
+  ),
+  MissingAttr,
+  MissingTerm,
+}
+
+internal fun findMessageEntry(
+  state: &ExpanderState,
+  graph: &LocaleGraph,
+  catalogs: &Buf<LocaleCatalog>,
+  name: &String,
+  hasAttribute: Bool,
+  attribute: &String,
+): MsgLookupRes {
+  var sawMessage = false
+  var firstAvailableAttribute = ""
+
+  for (chainIndex in 0u64 until state.fallbackChainIndices.len) {
+    val localeIndex = state.fallbackChainIndices[chainIndex]
+    val language = graph.locales[localeIndex].language.share()
+    val messageIndexOption = strIndexGet(catalogs[localeIndex].messagesById, name)
+    when (messageIndexOption) {
+      is Some -> {
+        sawMessage = true
+        val messageIndex = messageIndexOption.value
+        if (!hasAttribute) {
+          if (catalogs[localeIndex].messages[messageIndex].message.hasValue) {
+            return MsgLookupRes.Found(
+              localeIndex,
+              messageIndex,
+              catalogs[localeIndex].messages[messageIndex].message.valuePatternIndex,
+              language,
+            )
+          }
+          val attributes = catalogs[localeIndex].messages[messageIndex].message.attributes.share()
+          if (firstAvailableAttribute.len == 0u64 && attributes.len > 0u64) {
+            firstAvailableAttribute = attributes[0u64].id.share()
+          }
+        } else {
+          val attributes = catalogs[localeIndex].messages[messageIndex].message.attributes.share()
+          for (attributeIndex in 0u64 until attributes.len) {
+            if (attributes[attributeIndex].id == attribute) {
+              return MsgLookupRes.Found(
+                localeIndex,
+                messageIndex,
+                attributes[attributeIndex].patternIndex,
+                language,
+              )
+            }
+          }
+        }
+      }
+      None -> {}
+    }
+  }
+
+  if (!sawMessage) {
+    MsgLookupRes.MissingMsg
+  } else if (!hasAttribute) {
+    MsgLookupRes.AttributeOnly(firstAvailableAttribute)
+  } else {
+    MsgLookupRes.MissingAttr
+  }
+}
+
+internal fun findTermEntry(
+  state: &ExpanderState,
+  graph: &LocaleGraph,
+  catalogs: &Buf<LocaleCatalog>,
+  name: &String,
+  hasAttribute: Bool,
+  attribute: &String,
+): TermLookupRes {
+  var sawTerm = false
+
+  for (chainIndex in 0u64 until state.fallbackChainIndices.len) {
+    val localeIndex = state.fallbackChainIndices[chainIndex]
+    val language = graph.locales[localeIndex].language.share()
+    val termIndexOption = strIndexGet(catalogs[localeIndex].termsById, name)
+    when (termIndexOption) {
+      is Some -> {
+        sawTerm = true
+        val termIndex = termIndexOption.value
+        if (!hasAttribute) {
+          return TermLookupRes.Found(
+            localeIndex,
+            termIndex,
+            catalogs[localeIndex].terms[termIndex].term.valuePatternIndex,
+            language,
+          )
+        } else {
+          val attributes = catalogs[localeIndex].terms[termIndex].term.attributes.share()
+          for (attributeIndex in 0u64 until attributes.len) {
+            if (attributes[attributeIndex].id == attribute) {
+              return TermLookupRes.Found(
+                localeIndex,
+                termIndex,
+                attributes[attributeIndex].patternIndex,
+                language,
+              )
+            }
+          }
+        }
+      }
+      None -> {}
+    }
+  }
+
+  if (sawTerm) {
+    TermLookupRes.MissingAttr
+  } else {
+    TermLookupRes.MissingTerm
+  }
+}
+
+internal fun checkCycleAndDepth(
+  state: &mut ExpanderState,
+  nodeKey: &String,
+  isTerm: Bool,
+  referenceHasFile: Bool,
+  referenceFile: &String,
+  referenceSpan: SourceSpan,
+  diagnostics: &mut Diagnostics,
+): Bool {
+  var foundCycleStart: U64? = null
+  for (i in 0u64 until state.visiting.len) {
+    if (foundCycleStart == null && state.visiting[i] == nodeKey) {
+      foundCycleStart = Some(i)
+    }
+  }
+  val cycleSnapshot = foundCycleStart
+  when (cycleSnapshot) {
+    is Some -> {
+      val start = cycleSnapshot.value
+      if (!strIndexContains(state.poisoned, nodeKey)) {
+        var builder = stringBuilder()
+        for (i in start until state.visiting.len) {
+          builder.add(state.visiting[i])
+          builder.add(" -> ")
+        }
+        builder.add(nodeKey)
+        val kindLabel = if (isTerm) { "cyclic term reference" } else { "cyclic message reference" }
+        diagnostics.push(
+          diagError(
+            DiagCode.E3002,
+            "$kindLabel detected in locale `${state.localeTag}`: ${builder.build()}",
+          )
+            .withOptFile(referenceHasFile, referenceFile.share())
+            .withSpan(referenceSpan),
+        )
+        for (i in start until state.visiting.len) {
+          val key = state.visiting[i].share()
+          strIndexInsertSet(state.poisoned, key)
+        }
+        strIndexInsertSet(state.poisoned, nodeKey.share())
+      }
+      state.depthOrCycleHit = true
+      return false
+    }
+    None -> {}
+  }
+
+  if (strIndexContains(state.poisoned, nodeKey)) {
+    state.depthOrCycleHit = true
+    return false
+  }
+
+  if (state.visiting.len >= MAX_EXPANSION_DEPTH) {
+    diagnostics.push(
+      diagError(
+        DiagCode.E3007,
+        "compile-time reference expansion depth exceeds maximum limit of $MAX_EXPANSION_DEPTH while expanding `$nodeKey` in locale `${state.localeTag}`",
+      )
+        .withOptFile(referenceHasFile, referenceFile.share())
+        .withSpan(referenceSpan)
+        .withHelp("break up deeply nested message/term reference chains"),
+    )
+    strIndexInsertSet(state.poisoned, nodeKey.share())
+    state.depthOrCycleHit = true
+    return false
+  }
+
+  true
+}
+
+internal fun reportExpansionDepthExceeded(
+  state: &mut ExpanderState,
+  nodeKey: &String,
+  referenceHasFile: Bool,
+  referenceFile: &String,
+  referenceSpan: SourceSpan,
+  diagnostics: &mut Diagnostics,
+) {
+  diagnostics.push(
+    diagError(
+      DiagCode.E3007,
+      "compile-time reference expansion depth exceeds maximum limit of $MAX_EXPANSION_DEPTH while expanding `$nodeKey` in locale `${state.localeTag}`",
+    )
+      .withOptFile(referenceHasFile, referenceFile.share())
+      .withSpan(referenceSpan)
+      .withHelp("break up deeply nested message/term reference chains"),
+  )
+  state.depthOrCycleHit = true
+}
+
+internal fun pushVisiting(state: &mut ExpanderState, nodeKey: String, isTerm: Bool) {
+  state.visiting.push(nodeKey)
+  state.visitingIsTerm.push(isTerm)
+}
+
+internal fun popVisiting(state: &mut ExpanderState) {
+  {
+    val _ = state.visiting.pop()
+  }
+  {
+    val _ = state.visitingIsTerm.pop()
+  }
+}

@@ -1,0 +1,1457 @@
+import i18n.*
+import l3_formatting.*
+
+fun join2(first: &String, second: &String): String = buildString {
+  add(first)
+  add(second)
+}
+
+fun join3(first: &String, second: &String, third: &String): String = buildString {
+  add(first)
+  add(second)
+  add(third)
+}
+
+fun join4(first: &String, second: &String, third: &String, fourth: &String): String = buildString {
+  add(first)
+  add(second)
+  add(third)
+  add(fourth)
+}
+
+fun assertEqStr(output: &mut Out, actual: &String, expected: &String, label: &Bytes): Bool {
+  if (actual != expected) {
+    output.println(label)
+    output.println(actual.utf8)
+    output.println(expected.utf8)
+    return false
+  }
+  true
+}
+
+fun assertBool(output: &mut Out, condition: Bool, label: &Bytes): Bool {
+  if (!condition) {
+    output.println(label)
+    return false
+  }
+  true
+}
+
+fun countFsi(text: &String): U64 {
+  var count = 0u64
+  var previousTwo = 0u8
+  var previous = 0u8
+  val bytes = text.utf8
+  for (byte in bytes) {
+    if (previousTwo == 0xE2u8 && previous == 0x81u8 && byte == 0xA8u8) {
+      count = count + 1u64
+    }
+    previousTwo = previous
+    previous = byte
+  }
+  count
+}
+
+fun countPdi(text: &String): U64 {
+  var count = 0u64
+  var previousTwo = 0u8
+  var previous = 0u8
+  val bytes = text.utf8
+  for (byte in bytes) {
+    if (previousTwo == 0xE2u8 && previous == 0x81u8 && byte == 0xA9u8) {
+      count = count + 1u64
+    }
+    previousTwo = previous
+    previous = byte
+  }
+  count
+}
+
+// Simulated host ICU4X / Intl formatter demonstrating the lightweight L10nFormatter seam.
+// Provides locale-aware separators, currency symbol/placement, and localized date/time rendering.
+@derive(Eq, Show)
+data HostIntlFormatter(val name: String)
+
+impl StringBuilder {
+  fun addTwoDigits(&mut this, value: U8) {
+    if (value < 10u8) { add("0") }
+    addU64(value.toU64())
+  }
+}
+
+fun hostWeekdayShort(locale: &String, dayOfWeek: U8): String {
+  if (locale == "de") {
+    return when (dayOfWeek) {
+      0u8 -> "So."
+      1u8 -> "Mo."
+      2u8 -> "Di."
+      3u8 -> "Mi."
+      4u8 -> "Do."
+      5u8 -> "Fr."
+      else -> "Sa."
+    }
+  }
+  if (locale == "ru") {
+    return when (dayOfWeek) {
+      0u8 -> "вс"
+      1u8 -> "пн"
+      2u8 -> "вт"
+      3u8 -> "ср"
+      4u8 -> "чт"
+      5u8 -> "пт"
+      else -> "сб"
+    }
+  }
+  if (locale == "zh-Hans") {
+    return when (dayOfWeek) {
+      0u8 -> "周日"
+      1u8 -> "周一"
+      2u8 -> "周二"
+      3u8 -> "周三"
+      4u8 -> "周四"
+      5u8 -> "周五"
+      else -> "周六"
+    }
+  }
+  when (dayOfWeek) {
+    0u8 -> "Sun"
+    1u8 -> "Mon"
+    2u8 -> "Tue"
+    3u8 -> "Wed"
+    4u8 -> "Thu"
+    5u8 -> "Fri"
+    else -> "Sat"
+  }
+}
+
+fun hostMonthLong(locale: &String, month: U8): String {
+  if (locale == "de") {
+    return when (month) {
+      1u8 -> "Januar"
+      2u8 -> "Februar"
+      3u8 -> "März"
+      4u8 -> "April"
+      5u8 -> "Mai"
+      6u8 -> "Juni"
+      7u8 -> "Juli"
+      8u8 -> "August"
+      9u8 -> "September"
+      10u8 -> "Oktober"
+      11u8 -> "November"
+      else -> "Dezember"
+    }
+  }
+  if (locale == "ru") {
+    return when (month) {
+      1u8 -> "января"
+      2u8 -> "февраля"
+      3u8 -> "марта"
+      4u8 -> "апреля"
+      5u8 -> "мая"
+      6u8 -> "июня"
+      7u8 -> "июля"
+      8u8 -> "августа"
+      9u8 -> "сентября"
+      10u8 -> "октября"
+      11u8 -> "ноября"
+      else -> "декабря"
+    }
+  }
+  when (month) {
+    1u8 -> "January"
+    2u8 -> "February"
+    3u8 -> "March"
+    4u8 -> "April"
+    5u8 -> "May"
+    6u8 -> "June"
+    7u8 -> "July"
+    8u8 -> "August"
+    9u8 -> "September"
+    10u8 -> "October"
+    11u8 -> "November"
+    else -> "December"
+  }
+}
+
+fun hostMonthShortEn(month: U8): String = when (month) {
+  1u8 -> "Jan"
+  2u8 -> "Feb"
+  3u8 -> "Mar"
+  4u8 -> "Apr"
+  5u8 -> "May"
+  6u8 -> "Jun"
+  7u8 -> "Jul"
+  8u8 -> "Aug"
+  9u8 -> "Sep"
+  10u8 -> "Oct"
+  11u8 -> "Nov"
+  else -> "Dec"
+}
+
+fun hostMonthShortRu(month: U8): String = when (month) {
+  1u8 -> "янв."
+  2u8 -> "февр."
+  3u8 -> "мар."
+  4u8 -> "апр."
+  5u8 -> "мая"
+  6u8 -> "июн."
+  7u8 -> "июл."
+  8u8 -> "авг."
+  9u8 -> "сент."
+  10u8 -> "окт."
+  11u8 -> "нояб."
+  else -> "дек."
+}
+
+// Sakamoto's algorithm for weekday (0 = Sunday .. 6 = Saturday) in HostIntlFormatter.
+fun hostDayOfWeek(year: I32, month: U8, day: U8): U8 {
+  val clampedMonth = clampMonth(month)
+  val clampedDay = clampDay(day)
+  val adjustedYear = if (clampedMonth < 3u8) { year.toI64() - 1i64 } else { year.toI64() }
+  val remainder = adjustedYear % 400i64
+  val yearModulo = (if (remainder < 0i64) { remainder +% 400i64 } else { remainder }).truncU64()
+  val monthOffset = when (clampedMonth) {
+    1u8 -> 0u64
+    2u8 -> 3u64
+    3u8 -> 2u64
+    4u8 -> 5u64
+    5u8 -> 0u64
+    6u8 -> 3u64
+    7u8 -> 5u64
+    8u8 -> 1u64
+    9u8 -> 4u64
+    10u8 -> 6u64
+    11u8 -> 2u64
+    else -> 4u64
+  }
+  ((yearModulo + yearModulo / 4u64 - yearModulo / 100u64 + yearModulo / 400u64 + monthOffset + clampedDay.toU64()) % 7u64).truncU8()
+}
+
+fun hostCurrencySymbol(currency: &String): String =
+  if (currency == "USD") {
+    "\$"
+  } else if (currency == "EUR") {
+    "€"
+  } else if (currency == "RUB") {
+    "₽"
+  } else if (currency == "CNY") {
+    "¥"
+  } else {
+    currency.share()
+  }
+
+impl L10nFormatter for HostIntlFormatter {
+  fun formatNumber(
+    &this,
+    locale: &String,
+    value: &DecimalValue,
+    options: &NumberFormatOptions,
+  ): String {
+    val groupingSeparator = if (locale == "de") {
+      "."
+    } else if (locale == "ru") {
+      " "
+    } else {
+      ","
+    }
+    val decimalSeparator = if (locale == "de" || locale == "ru") { "," } else { "." }
+    val core = BasicFormatter(groupingSeparator, decimalSeparator)
+
+    if (options.style != NumberStyle.Currency) {
+      return core.formatNumber(locale, value, options)
+    }
+
+    val numberString = core.formatNumber(
+      locale,
+      value,
+      options.copy(style = NumberStyle.Decimal)
+    )
+    val unit = when (options.currencyDisplay) {
+      CurrencyDisplay.Symbol -> hostCurrencySymbol(options.currency)
+      CurrencyDisplay.Code, CurrencyDisplay.Name -> options.currency.share()
+    }
+
+    buildString {
+      if (locale == "de" || locale == "ru") {
+        add(numberString)
+        add(" ")
+        add(unit)
+      } else if (options.currencyDisplay == CurrencyDisplay.Symbol) {
+        add(unit)
+        add(numberString)
+      } else {
+        add(unit)
+        add(" ")
+        add(numberString)
+      }
+    }
+  }
+
+  fun formatDateTime(
+    &this,
+    locale: &String,
+    value: &DateTimeValue,
+    options: &DateTimeFormatOptions,
+  ): String {
+    val month = clampMonth(value.month)
+    val day = clampDay(value.day)
+    val hour = clampHour(value.hour)
+    val minute = clampMinute(value.minute)
+    val useTwelveHour = options.hasHour12 && options.hour12
+
+    if (options.dateStyle != DateTimeStyle.None) {
+      return buildString {
+        if (locale == "de") {
+          addTwoDigits(day)
+          add(".")
+          addTwoDigits(month)
+          add(".")
+          addI64(value.year.toI64())
+        } else if (locale == "ru") {
+          addU64(day.toU64())
+          add(" ")
+          add(hostMonthShortRu(month))
+          add(" ")
+          addI64(value.year.toI64())
+          add(" г.")
+        } else if (locale == "zh-Hans") {
+          addI64(value.year.toI64())
+          add("年")
+          addU64(month.toU64())
+          add("月")
+          addU64(day.toU64())
+          add("日")
+        } else {
+          add(hostMonthShortEn(month))
+          add(" ")
+          addU64(day.toU64())
+          add(", ")
+          addI64(value.year.toI64())
+        }
+
+        if (options.timeStyle != DateTimeStyle.None) {
+          if (locale == "zh-Hans") { add(" ") } else { add(", ") }
+          if (useTwelveHour) {
+            addU64(hourTo12(hour).toU64())
+            add(":")
+            addTwoDigits(minute)
+            if (hour >= 12u8) { add(" PM") } else { add(" AM") }
+          } else {
+            addTwoDigits(hour)
+            add(":")
+            addTwoDigits(minute)
+          }
+        }
+      }
+    }
+
+    // Component-based date formatting (weekday + year + month + day)
+    val dayOfWeek = hostDayOfWeek(value.year, month, day)
+    buildString {
+      if (locale == "de") {
+        add(hostWeekdayShort(locale, dayOfWeek))
+        add(", ")
+        addU64(day.toU64())
+        add(". ")
+        add(hostMonthLong(locale, month))
+        add(" ")
+        addI64(value.year.toI64())
+      } else if (locale == "ru") {
+        add(hostWeekdayShort(locale, dayOfWeek))
+        add(", ")
+        addU64(day.toU64())
+        add(" ")
+        add(hostMonthLong(locale, month))
+        add(" ")
+        addI64(value.year.toI64())
+        add(" г.")
+      } else if (locale == "zh-Hans") {
+        addI64(value.year.toI64())
+        add("年")
+        addU64(month.toU64())
+        add("月")
+        addU64(day.toU64())
+        add("日")
+        add(hostWeekdayShort(locale, dayOfWeek))
+      } else {
+        add(hostWeekdayShort(locale, dayOfWeek))
+        add(", ")
+        add(hostMonthLong(locale, month))
+        add(" ")
+        addU64(day.toU64())
+        add(", ")
+        addI64(value.year.toI64())
+      }
+    }
+  }
+}
+
+fun testLocaleApis(output: &mut Out): Bool {
+  // All AppLocale variants, toTag(), direction(), and runtime isRtl()
+  if (!assertEqStr(output, AppLocale.En.toTag(), "en", b"FAIL en.toTag")) { return false }
+  if (!assertEqStr(output, AppLocale.De.toTag(), "de", b"FAIL de.toTag")) { return false }
+  if (!assertEqStr(output, AppLocale.Ru.toTag(), "ru", b"FAIL ru.toTag")) { return false }
+  if (!assertEqStr(output, AppLocale.ZhHans.toTag(), "zh-Hans", b"FAIL zhHans.toTag")) {
+    return false
+  }
+
+  if (
+    !assertBool(
+      output,
+      AppLocale.En.direction() == TextDirection.Ltr && !isRtl(AppLocale.En.direction()),
+      b"FAIL en.direction"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertBool(
+      output,
+      AppLocale.De.direction() == TextDirection.Ltr && !isRtl(AppLocale.De.direction()),
+      b"FAIL de.direction"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertBool(
+      output,
+      AppLocale.Ru.direction() == TextDirection.Ltr && !isRtl(AppLocale.Ru.direction()),
+      b"FAIL ru.direction"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertBool(
+      output,
+      AppLocale.ZhHans.direction() == TextDirection.Ltr && !isRtl(AppLocale.ZhHans.direction()),
+      b"FAIL zhHans.direction"
+    )
+  ) {
+    return false
+  }
+
+  // resolveAppLocale(&Locale): exact matches + regional/script fallbacks + unknown default
+  if (
+    !assertBool(
+      output,
+      resolveAppLocale(Locale("en", "", "", "")) == AppLocale.En,
+      b"FAIL resolve en"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertBool(
+      output,
+      resolveAppLocale(Locale("de", "", "", "")) == AppLocale.De,
+      b"FAIL resolve de"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertBool(
+      output,
+      resolveAppLocale(Locale("ru", "", "", "")) == AppLocale.Ru,
+      b"FAIL resolve ru"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertBool(
+      output,
+      resolveAppLocale(Locale("zh", "Hans", "", "")) == AppLocale.ZhHans,
+      b"FAIL resolve zh-Hans"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertBool(
+      output,
+      resolveAppLocale(Locale("de", "", "AT", "")) == AppLocale.De,
+      b"FAIL resolve de-AT -> de"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertBool(
+      output,
+      resolveAppLocale(Locale("ru", "", "KZ", "")) == AppLocale.Ru,
+      b"FAIL resolve ru-KZ -> ru"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertBool(
+      output,
+      resolveAppLocale(Locale("zh", "Hans", "CN", "")) == AppLocale.ZhHans,
+      b"FAIL resolve zh-Hans-CN -> zh-Hans"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertBool(
+      output,
+      resolveAppLocale(Locale("fr", "", "FR", "")) == AppLocale.En,
+      b"FAIL resolve fr-FR -> en"
+    )
+  ) {
+    return false
+  }
+
+  // parseAppLocale(&String): valid, underscore, regional fallback, unknown, malformed
+  if (!assertBool(output, parseAppLocale("en-US") == AppLocale.En, b"FAIL parse en-US")) {
+    return false
+  }
+  if (!assertBool(output, parseAppLocale("de-AT") == AppLocale.De, b"FAIL parse de-AT")) {
+    return false
+  }
+  if (!assertBool(output, parseAppLocale("ru_RU") == AppLocale.Ru, b"FAIL parse ru_RU")) {
+    return false
+  }
+  if (
+    !assertBool(output, parseAppLocale("zh-Hans-SG") == AppLocale.ZhHans, b"FAIL parse zh-Hans-SG")
+  ) {
+    return false
+  }
+  if (!assertBool(output, parseAppLocale("ja-JP") == AppLocale.En, b"FAIL parse ja-JP -> en")) {
+    return false
+  }
+  if (!assertBool(output, parseAppLocale("") == AppLocale.En, b"FAIL parse empty -> en")) {
+    return false
+  }
+  if (!assertBool(
+    output,
+    parseAppLocale("en--US") == AppLocale.En,
+    b"FAIL parse malformed -> en"
+  )) {
+    return false
+  }
+  true
+}
+
+fun testZeroFormatterL1L2AndSelectorOnly(output: &mut Out): Bool {
+  val english = AppLocale.En
+  val german = AppLocale.De
+  val russian = AppLocale.Ru
+  val chinese = AppLocale.ZhHans
+
+  // 1. Pure L1/L2 messages: ZERO formatter parameter!
+  if (!assertEqStr(output, english.appTitle(), "CleverPay", b"FAIL en appTitle")) { return false }
+  if (!assertEqStr(output, german.appTitle(), "der CleverPay-Dienst", b"FAIL de appTitle")) {
+    return false
+  }
+  if (!assertEqStr(output, russian.appTitle(), "Сервис CleverPay", b"FAIL ru appTitle")) {
+    return false
+  }
+  if (!assertEqStr(output, chinese.appTitle(), "CleverPay 支付服务", b"FAIL zh appTitle")) {
+    return false
+  }
+
+  if (!assertEqStr(
+    output,
+    english.brandSettings(),
+    "Settings for CleverPay",
+    b"FAIL en brandSettings"
+  )) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      german.brandSettings(),
+      "Einstellungen des CleverPay-Dienstes",
+      b"FAIL de brandSettings"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      russian.brandSettings(),
+      "Настройки Сервиса CleverPay",
+      b"FAIL ru brandSettings"
+    )
+  ) {
+    return false
+  }
+  if (!assertEqStr(output, chinese.brandSettings(), "CleverPay 支付服务设置", b"FAIL zh brandSettings")) {
+    return false
+  }
+
+  if (!assertEqStr(output, english.brandReady(), "CleverPay is ready.", b"FAIL en brandReady")) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      german.brandReady(),
+      "der CleverPay-Dienst — er ist aktiv.",
+      b"FAIL de brandReady"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      russian.brandReady(),
+      "Сервис CleverPay готов к работе.",
+      b"FAIL ru brandReady"
+    )
+  ) {
+    return false
+  }
+  if (!assertEqStr(output, chinese.brandReady(), "CleverPay 支付服务已就绪。", b"FAIL zh brandReady")) {
+    return false
+  }
+
+  if (!assertEqStr(output, english.serviceStatusReady(), "Ready", b"FAIL en serviceStatusReady")) {
+    return false
+  }
+  if (!assertEqStr(output, german.serviceStatusReady(), "Bereit", b"FAIL de serviceStatusReady")) {
+    return false
+  }
+  if (!assertEqStr(output, russian.serviceStatusReady(), "Готово", b"FAIL ru serviceStatusReady")) {
+    return false
+  }
+  if (!assertEqStr(output, chinese.serviceStatusReady(), "已就绪", b"FAIL zh serviceStatusReady")) {
+    return false
+  }
+
+  val englishBanner = english.serviceBanner()
+  if (
+    !assertEqStr(
+      output,
+      englishBanner,
+      join2("CleverPay: ", isolate("Ready")),
+      b"FAIL en serviceBanner"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertBool(
+      output,
+      countFsi(englishBanner) == 1u64 && countPdi(englishBanner) == 1u64,
+      b"FAIL en serviceBanner FSI/PDI"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      german.serviceBanner(),
+      join2("der CleverPay-Dienst: ", isolate("Bereit")),
+      b"FAIL de serviceBanner"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      russian.serviceBanner(),
+      join2("Сервис CleverPay: ", isolate("Готово")),
+      b"FAIL ru serviceBanner"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      chinese.serviceBanner(),
+      join2("CleverPay 支付服务：", isolate("已就绪")),
+      b"FAIL zh serviceBanner"
+    )
+  ) {
+    return false
+  }
+
+  // 2. Plain Decimal plural selector (ZERO formatter): `1` (v=0) -> one, `1.00` (v=2) -> other!
+  val oneInteger = decimalFromI64(1i64)
+  val oneWithTwoFractionDigits = decimalValue(false, 1u64, 0u64, 2u8)
+  val twoInteger = decimalFromI64(2i64)
+  val fiveInteger = decimalFromI64(5i64)
+
+  if (!assertEqStr(
+    output,
+    english.plainUnitSelector(oneInteger),
+    "Single unit",
+    b"FAIL en plain 1"
+  )) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      english.plainUnitSelector(oneWithTwoFractionDigits),
+      "Multiple or fractional units",
+      b"FAIL en plain 1.00"
+    )
+  ) {
+    return false
+  }
+  if (!assertEqStr(
+    output,
+    german.plainUnitSelector(oneInteger),
+    "Einzelne Einheit",
+    b"FAIL de plain 1"
+  )) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      german.plainUnitSelector(oneWithTwoFractionDigits),
+      "Mehrere oder gebrochene Einheiten",
+      b"FAIL de plain 1.00"
+    )
+  ) {
+    return false
+  }
+  if (!assertEqStr(
+    output,
+    russian.plainUnitSelector(oneInteger),
+    "Одна единица",
+    b"FAIL ru plain 1"
+  )) {
+    return false
+  }
+  if (!assertEqStr(
+    output,
+    russian.plainUnitSelector(twoInteger),
+    "Несколько единиц",
+    b"FAIL ru plain 2"
+  )) {
+    return false
+  }
+  if (!assertEqStr(
+    output,
+    russian.plainUnitSelector(fiveInteger),
+    "Много единиц",
+    b"FAIL ru plain 5"
+  )) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      russian.plainUnitSelector(oneWithTwoFractionDigits),
+      "Дробное количество единиц",
+      b"FAIL ru plain 1.00"
+    )
+  ) {
+    return false
+  }
+  if (!assertEqStr(output, chinese.plainUnitSelector(oneInteger), "计量单位", b"FAIL zh plain 1")) {
+    return false
+  }
+
+  // 3. Selector-only NUMBER($count, minimumFractionDigits: 2) (ZERO formatter):
+  //    In en/de/ru, `1i64` with minimumFractionDigits: 2 has v=2 ("1.00") -> hits `other`!
+  if (
+    !assertEqStr(
+      output,
+      english.fixedScaleSelector(1i64),
+      "Plural fixed units",
+      b"FAIL en fixedScale 1"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      german.fixedScaleSelector(1i64),
+      "Mehrere feste Einheiten",
+      b"FAIL de fixedScale 1"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      russian.fixedScaleSelector(1i64),
+      "Дробная фиксированная единица",
+      b"FAIL ru fixedScale 1"
+    )
+  ) {
+    return false
+  }
+  if (!assertEqStr(output, chinese.fixedScaleSelector(1i64), "固定精度单位", b"FAIL zh fixedScale 1")) {
+    return false
+  }
+
+  true
+}
+
+fun testNumberFormattingWithBasicAndHost(output: &mut Out): Bool {
+  val english = AppLocale.En
+  val german = AppLocale.De
+  val russian = AppLocale.Ru
+  val chinese = AppLocale.ZhHans
+  val basic = basicFormatter()
+  val host = HostIntlFormatter("icu4x-sim")
+
+  val amount = decimalValue(false, 1234u64, 5u64, 1u8) // 1234.5
+  val ratio = decimalValue(false, 0u64, 1256u64, 4u8) // 0.1256 -> 12.6%
+  val weight = decimalValue(false, 1024u64, 5u64, 1u8) // 1024.5 -> 1024.50 (no grouping)
+
+  // 1. invoiceTotal (currency symbol: USD / EUR / RUB / CNY)
+  if (
+    !assertEqStr(
+      output,
+      english.invoiceTotal(basic, amount),
+      join2("Total due: ", isolate("\$1,234.50")),
+      b"FAIL en invoiceTotal basic"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      german.invoiceTotal(basic, amount),
+      join2("Gesamtbetrag: ", isolate("€1,234.50")),
+      b"FAIL de invoiceTotal basic"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      russian.invoiceTotal(basic, amount),
+      join2("Итого к оплате: ", isolate("RUB 1,234.50")),
+      b"FAIL ru invoiceTotal basic"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      chinese.invoiceTotal(basic, amount),
+      join2("应付总额：", isolate("¥1,234.50")),
+      b"FAIL zh invoiceTotal basic"
+    )
+  ) {
+    return false
+  }
+
+  // HostIntlFormatter localized currency symbol & placement
+  if (
+    !assertEqStr(
+      output,
+      english.invoiceTotal(host, amount),
+      join2("Total due: ", isolate("\$1,234.50")),
+      b"FAIL en invoiceTotal host"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      german.invoiceTotal(host, amount),
+      join2("Gesamtbetrag: ", isolate("1.234,50 €")),
+      b"FAIL de invoiceTotal host"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      russian.invoiceTotal(host, amount),
+      join2("Итого к оплате: ", isolate("1 234,50 ₽")),
+      b"FAIL ru invoiceTotal host"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      chinese.invoiceTotal(host, amount),
+      join2("应付总额：", isolate("¥1,234.50")),
+      b"FAIL zh invoiceTotal host"
+    )
+  ) {
+    return false
+  }
+
+  // 2. settlementAmount (currencyDisplay: "code")
+  if (
+    !assertEqStr(
+      output,
+      english.settlementAmount(basic, amount),
+      join2("Settlement: ", isolate("USD 1,234.50")),
+      b"FAIL en settlement basic"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      german.settlementAmount(basic, amount),
+      join2("Abrechnung: ", isolate("EUR 1,234.50")),
+      b"FAIL de settlement basic"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      russian.settlementAmount(basic, amount),
+      join2("Расчёт: ", isolate("RUB 1,234.50")),
+      b"FAIL ru settlement basic"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      chinese.settlementAmount(basic, amount),
+      join2("结算金额：", isolate("CNY 1,234.50")),
+      b"FAIL zh settlement basic"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      german.settlementAmount(host, amount),
+      join2("Abrechnung: ", isolate("1.234,50 EUR")),
+      b"FAIL de settlement host"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      russian.settlementAmount(host, amount),
+      join2("Расчёт: ", isolate("1 234,50 RUB")),
+      b"FAIL ru settlement host"
+    )
+  ) {
+    return false
+  }
+
+  // 3. discountRate (style: "percent", maximumFractionDigits: 1)
+  if (
+    !assertEqStr(
+      output,
+      english.discountRate(basic, ratio),
+      join2("Discount: ", isolate("12.6%")),
+      b"FAIL en discount basic"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      german.discountRate(host, ratio),
+      join2("Rabatt: ", isolate("12,6%")),
+      b"FAIL de discount host"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      russian.discountRate(host, ratio),
+      join2("Скидка: ", isolate("12,6%")),
+      b"FAIL ru discount host"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      chinese.discountRate(basic, ratio),
+      join2("折扣率：", isolate("12.6%")),
+      b"FAIL zh discount basic"
+    )
+  ) {
+    return false
+  }
+
+  // 4. referenceCode (U64, useGrouping: "false")
+  if (
+    !assertEqStr(
+      output,
+      english.referenceCode(basic, 987654u64),
+      join2("Order #", isolate("987654")),
+      b"FAIL en referenceCode"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      german.referenceCode(host, 987654u64),
+      join2("Bestellung #", isolate("987654")),
+      b"FAIL de referenceCode"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      russian.referenceCode(host, 987654u64),
+      join2("Заказ №", isolate("987654")),
+      b"FAIL ru referenceCode"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      chinese.referenceCode(basic, 987654u64),
+      join2("订单号 #", isolate("987654")),
+      b"FAIL zh referenceCode"
+    )
+  ) {
+    return false
+  }
+
+  // 5. preciseWeight (useGrouping: "false", min/maxFractionDigits: 2)
+  if (
+    !assertEqStr(
+      output,
+      english.preciseWeight(basic, weight),
+      join3("Weight: ", isolate("1024.50"), " kg"),
+      b"FAIL en preciseWeight basic"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      german.preciseWeight(host, weight),
+      join3("Gewicht: ", isolate("1024,50"), " kg"),
+      b"FAIL de preciseWeight host"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      russian.preciseWeight(host, weight),
+      join3("Вес: ", isolate("1024,50"), " кг"),
+      b"FAIL ru preciseWeight host"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      chinese.preciseWeight(basic, weight),
+      join3("重量：", isolate("1024.50"), " 千克"),
+      b"FAIL zh preciseWeight basic"
+    )
+  ) {
+    return false
+  }
+
+  // 6. creditPoints (NUMBER($count, minimumFractionDigits: 2) driving plural AND output)
+  if (
+    !assertEqStr(
+      output,
+      english.creditPoints(basic, 1i64),
+      join2(isolate("1.00"), " credit points"),
+      b"FAIL en creditPoints 1 basic"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      german.creditPoints(host, 1i64),
+      join2(isolate("1,00"), " Bonuspunkte"),
+      b"FAIL de creditPoints 1 host"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      russian.creditPoints(host, 1i64),
+      join2(isolate("1,00"), " балла"),
+      b"FAIL ru creditPoints 1 host"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      chinese.creditPoints(basic, 1000i64),
+      join2(isolate("1,000.00"), " 积分"),
+      b"FAIL zh creditPoints 1000 basic"
+    )
+  ) {
+    return false
+  }
+
+  // 7. baseFeeNotice (constant literal NUMBER(1234.5, minimumFractionDigits: 2))
+  if (
+    !assertEqStr(
+      output,
+      english.baseFeeNotice(basic),
+      join2("Standard cap: ", isolate("1,234.50")),
+      b"FAIL en baseFeeNotice basic"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      german.baseFeeNotice(host),
+      join2("Standardlimit: ", isolate("1.234,50")),
+      b"FAIL de baseFeeNotice host"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      russian.baseFeeNotice(host),
+      join2("Базовый лимит: ", isolate("1 234,50")),
+      b"FAIL ru baseFeeNotice host"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      chinese.baseFeeNotice(basic),
+      join2("标准额度：", isolate("1,234.50")),
+      b"FAIL zh baseFeeNotice basic"
+    )
+  ) {
+    return false
+  }
+
+  true
+}
+
+fun testDateTimeTransitiveAndFallback(output: &mut Out): Bool {
+  val english = AppLocale.En
+  val german = AppLocale.De
+  val russian = AppLocale.Ru
+  val chinese = AppLocale.ZhHans
+  val basic = basicFormatter()
+  val host = HostIntlFormatter("icu4x-sim")
+
+  // 2026-04-15 is a Wednesday (14:30:05 UTC).
+  val dateTime = DateTimeValue(2026i32, 4u8, 15u8, 14u8, 30u8, 5u8, 0i16)
+  val amount = decimalValue(false, 1234u64, 5u64, 1u8)
+
+  // 1. scheduledPayout (dateStyle: medium, timeStyle: short, hour12: true in en / false in de,ru,zh)
+  if (
+    !assertEqStr(
+      output,
+      english.scheduledPayout(basic, dateTime),
+      join2("Payout scheduled: ", isolate("2026-04-15 2:30 PM")),
+      b"FAIL en scheduledPayout basic"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      german.scheduledPayout(basic, dateTime),
+      join2("Auszahlung geplant: ", isolate("2026-04-15 14:30")),
+      b"FAIL de scheduledPayout basic"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      russian.scheduledPayout(basic, dateTime),
+      join2("Выплата запланирована: ", isolate("2026-04-15 14:30")),
+      b"FAIL ru scheduledPayout basic"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      chinese.scheduledPayout(basic, dateTime),
+      join2("预计付款时间：", isolate("2026-04-15 14:30")),
+      b"FAIL zh scheduledPayout basic"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      english.scheduledPayout(host, dateTime),
+      join2("Payout scheduled: ", isolate("Apr 15, 2026, 2:30 PM")),
+      b"FAIL en scheduledPayout host"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      german.scheduledPayout(host, dateTime),
+      join2("Auszahlung geplant: ", isolate("15.04.2026, 14:30")),
+      b"FAIL de scheduledPayout host"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      russian.scheduledPayout(host, dateTime),
+      join2("Выплата запланирована: ", isolate("15 апр. 2026 г., 14:30")),
+      b"FAIL ru scheduledPayout host"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      chinese.scheduledPayout(host, dateTime),
+      join2("预计付款时间：", isolate("2026年4月15日 14:30")),
+      b"FAIL zh scheduledPayout host"
+    )
+  ) {
+    return false
+  }
+
+  // 2. statementDate (component options: weekday short, year numeric, month long, day numeric)
+  if (
+    !assertEqStr(
+      output,
+      english.statementDate(basic, dateTime),
+      join2("Statement date: ", isolate("Wed, 2026 April 15")),
+      b"FAIL en statementDate basic"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      english.statementDate(host, dateTime),
+      join2("Statement date: ", isolate("Wed, April 15, 2026")),
+      b"FAIL en statementDate host"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      german.statementDate(host, dateTime),
+      join2("Abrechnungsdatum: ", isolate("Mi., 15. April 2026")),
+      b"FAIL de statementDate host"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      russian.statementDate(host, dateTime),
+      join2("Дата выписки: ", isolate("ср, 15 апреля 2026 г.")),
+      b"FAIL ru statementDate host"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      chinese.statementDate(host, dateTime),
+      join2("账单日期：", isolate("2026年4月15日周三")),
+      b"FAIL zh statementDate host"
+    )
+  ) {
+    return false
+  }
+
+  // 3. invoiceSummary (transitive message ref to `invoice-total` forwards `<F: L10nFormatter>`)
+  val englishSummary = english.invoiceSummary(basic, "Ada", amount)
+  if (
+    !assertEqStr(
+      output,
+      englishSummary,
+      join4(
+        "Invoice for ",
+        isolate("Ada"),
+        " — ",
+        isolate(join2("Total due: ", isolate("\$1,234.50")))
+      ),
+      b"FAIL en invoiceSummary basic"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertBool(
+      output,
+      countFsi(englishSummary) == 3u64 && countPdi(englishSummary) == 3u64,
+      b"FAIL en invoiceSummary FSI/PDI count"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      german.invoiceSummary(host, "Lukas", amount),
+      join4(
+        "Rechnung für ",
+        isolate("Lukas"),
+        " — ",
+        isolate(join2("Gesamtbetrag: ", isolate("1.234,50 €")))
+      ),
+      b"FAIL de invoiceSummary host"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      russian.invoiceSummary(host, "Анна", amount),
+      join4(
+        "Счёт для ",
+        isolate("Анна"),
+        " — ",
+        isolate(join2("Итого к оплате: ", isolate("1 234,50 ₽")))
+      ),
+      b"FAIL ru invoiceSummary host"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      chinese.invoiceSummary(host, "林梅", amount),
+      join4(
+        isolate("林梅"),
+        " 的账单 — ",
+        isolate(join2("应付总额：", isolate("¥1,234.50"))),
+        ""
+      ),
+      b"FAIL zh invoiceSummary host"
+    )
+  ) {
+    return false
+  }
+
+  // 4. auditReceipt: `de` omits this key and falls back to `en` template,
+  //    YET `AppLocale.De` MUST pass `"de"` to `HostIntlFormatter` (yielding German EUR & date)!
+  if (
+    !assertEqStr(
+      output,
+      english.auditReceipt(basic, amount, dateTime),
+      join4("Audit receipt: ", isolate("€1,234.50"), " on ", isolate("2026-04-15 14:30")),
+      b"FAIL en auditReceipt basic"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      english.auditReceipt(host, amount, dateTime),
+      join4("Audit receipt: ", isolate("€1,234.50"), " on ", isolate("Apr 15, 2026, 14:30")),
+      b"FAIL en auditReceipt host"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      german.auditReceipt(host, amount, dateTime),
+      join4("Audit receipt: ", isolate("1.234,50 €"), " on ", isolate("15.04.2026, 14:30")),
+      b"FAIL de fallback auditReceipt preserves locTag=de"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      russian.auditReceipt(host, amount, dateTime),
+      join4(
+        "Аудиторская квитанция: ",
+        isolate("1 234,50 €"),
+        " (",
+        join2(isolate("15 апр. 2026 г., 14:30"), ")")
+      ),
+      b"FAIL ru auditReceipt host"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      chinese.auditReceipt(host, amount, dateTime),
+      join4("审计回执：", isolate("€1,234.50"), "，时间 ", isolate("2026年4月15日 14:30")),
+      b"FAIL zh auditReceipt host"
+    )
+  ) {
+    return false
+  }
+
+  true
+}
+
+fun main(io: Io): U8 {
+  if (!testLocaleApis(io.out)) { return 1u8 }
+  if (!testZeroFormatterL1L2AndSelectorOnly(io.out)) { return 2u8 }
+  if (!testNumberFormattingWithBasicAndHost(io.out)) { return 3u8 }
+  if (!testDateTimeTransitiveAndFallback(io.out)) { return 4u8 }
+  io.out.println(b"l3_formatting e2e PASSED")
+  0u8
+}

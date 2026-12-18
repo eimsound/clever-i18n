@@ -1,0 +1,200 @@
+package i18n.compiler
+
+// BraceFrame call-context classifier for fluent-syntax parse errors.
+
+@derive(Eq, Show)
+enum CallContext: U8 {
+  Other = 0,
+  Term = 1,
+  BuiltinFunction = 2,
+}
+
+data BraceFrameItem(val isExpression: Bool, val parentheses: Buf<CallContext>)
+
+private fun isBlankWs(byte: U8): Bool =
+  byte == 32u8 || byte == 9u8 || byte == 10u8 || byte == 13u8
+
+private fun isPrecededByBuiltinCallee(bytes: &Bytes, openParenthesis: U64): Bool {
+  var end = openParenthesis
+  while (end > 0u64 && isBlankWs(bytes[end - 1u64])) decreases (end) {
+    end = end - 1u64
+  }
+  if (end == 0u64) { return false }
+  var start = end
+  while (start > 0u64 && isFluentIdentByte(bytes[start - 1u64])) decreases (start) {
+    start = start - 1u64
+  }
+  if (start > 0u64 && (bytes[start - 1u64] == 46u8 || bytes[start - 1u64] == 36u8)) {
+    return false
+  }
+  sliceEqAscii(bytes, start, end, "NUMBER") || sliceEqAscii(bytes, start, end, "DATETIME")
+}
+
+private fun isPrecededByTermCallee(bytes: &Bytes, openParenthesis: U64): Bool {
+  var end = openParenthesis
+  while (end > 0u64 && isBlankWs(bytes[end - 1u64])) decreases (end) {
+    end = end - 1u64
+  }
+  if (end == 0u64) { return false }
+
+  var start = end
+  while (start > 0u64 && isFluentIdentByte(bytes[start - 1u64])) decreases (start) {
+    start = start - 1u64
+  }
+  if (start >= end) { return false }
+
+  if (bytes[start] == 45u8) {
+    if (start > 0u64 && (bytes[start - 1u64] == 46u8 || bytes[start - 1u64] == 36u8)) {
+      return false
+    }
+    return isValidFluentIdentBytes(bytes, start + 1u64, end)
+  }
+
+  if (!isValidFluentIdentBytes(bytes, start, end) || start == 0u64 || bytes[start - 1u64] != 46u8) {
+    return false
+  }
+  val termEnd = start - 1u64
+  var termStart = termEnd
+  while (termStart > 0u64 && isFluentIdentByte(bytes[termStart - 1u64])) decreases (termStart) {
+    termStart = termStart - 1u64
+  }
+  if (termEnd - termStart < 2u64 || bytes[termStart] != 45u8) { return false }
+  if (termStart > 0u64 && (bytes[termStart - 1u64] == 46u8 || bytes[termStart - 1u64] == 36u8)) {
+    return false
+  }
+  isValidFluentIdentBytes(bytes, termStart + 1u64, termEnd)
+}
+
+// Scanner state before byte `position`, which is a line start unless the scan is finished.
+data CallContextScanner(val position: U64, val frames: Buf<BraceFrameItem>)
+
+fun callContextScannerNew(): CallContextScanner =
+  CallContextScanner(0u64, Buf<BraceFrameItem>())
+
+impl CallContextScanner {
+  fun advance(&mut this, bytes: &Bytes, end: U64) {
+    var frames = this.frames.share()
+    this.frames = Buf<BraceFrameItem>()
+    var inString = false
+    var atLineStart = true
+    var i = this.position
+
+    while (i < end) decreases (end - i) {
+      val byte = bytes[i]
+      if (frames.len == 0u64 && atLineStart && byte == 35u8) {
+        while (i < end && bytes[i] != 10u8 && bytes[i] != 13u8) decreases (end - i) {
+          i = i + 1u64
+        }
+      } else {
+        val topIsExpression = frames.len > 0u64 && frames[frames.len - 1u64].isExpression
+        if (!topIsExpression) {
+          if (byte == 123u8) {
+            frames.push(BraceFrameItem(true, Buf<CallContext>()))
+            inString = false
+            atLineStart = false
+          } else if (byte == 125u8) {
+            val _ = frames.pop()
+            atLineStart = false
+          } else if (byte == 10u8 || byte == 13u8) {
+            atLineStart = true
+          } else {
+            atLineStart = false
+          }
+          i = i + 1u64
+        } else if (inString) {
+          if (byte == 92u8) {
+            if (i + 1u64 < end && bytes[i + 1u64] != 10u8 && bytes[i + 1u64] != 13u8) {
+              atLineStart = false
+              i = i + 2u64
+            } else {
+              atLineStart = false
+              i = i + 1u64
+            }
+          } else if (byte == 34u8) {
+            inString = false
+            atLineStart = false
+            i = i + 1u64
+          } else if (byte == 10u8 || byte == 13u8) {
+            inString = false
+            atLineStart = true
+            i = i + 1u64
+          } else {
+            atLineStart = false
+            i = i + 1u64
+          }
+        } else {
+          if (byte == 34u8) {
+            inString = true
+            atLineStart = false
+            i = i + 1u64
+          } else if (byte == 45u8 && i + 1u64 < end && bytes[i + 1u64] == 62u8) {
+            val _ = frames.pop()
+            frames.push(BraceFrameItem(false, Buf<CallContext>()))
+            atLineStart = false
+            i = i + 2u64
+          } else if (byte == 123u8) {
+            frames.push(BraceFrameItem(true, Buf<CallContext>()))
+            atLineStart = false
+            i = i + 1u64
+          } else if (byte == 125u8) {
+            val _ = frames.pop()
+            atLineStart = false
+            i = i + 1u64
+          } else if (byte == 40u8) {
+            val context = if (isPrecededByTermCallee(bytes, i)) {
+              CallContext.Term
+            } else if (isPrecededByBuiltinCallee(bytes, i)) {
+              CallContext.BuiltinFunction
+            } else {
+              CallContext.Other
+            }
+            val frameIndex = frames.len - 1u64
+            var parentheses = frames[frameIndex].parentheses.share()
+            parentheses.push(context)
+            frames[frameIndex] = BraceFrameItem(true, parentheses)
+            atLineStart = false
+            i = i + 1u64
+          } else if (byte == 41u8) {
+            val frameIndex = frames.len - 1u64
+            var parentheses = frames[frameIndex].parentheses.share()
+            val _ = parentheses.pop()
+            frames[frameIndex] = BraceFrameItem(true, parentheses)
+            atLineStart = false
+            i = i + 1u64
+          } else if (byte == 10u8 || byte == 13u8) {
+            atLineStart = true
+            i = i + 1u64
+          } else {
+            atLineStart = false
+            i = i + 1u64
+          }
+        }
+      }
+    }
+
+    this = CallContextScanner(i, frames)
+  }
+
+  fun context(&this): CallContext {
+    if (this.frames.len == 0u64) { return CallContext.Other }
+    val top = this.frames.len - 1u64
+    if (!this.frames[top].isExpression) { return CallContext.Other }
+    val parenthesisCount = this.frames[top].parentheses.len
+    if (parenthesisCount == 0u64) {
+      CallContext.Other
+    } else {
+      this.frames[top].parentheses[parenthesisCount - 1u64]
+    }
+  }
+
+  // Call context at byte `offset`. Offsets must not decrease between calls: the scanner stays at
+  // the start of the line of the last one, where its state does not depend on what follows.
+  fun classifyAt(&mut this, source: &SourceText, offset: U64): CallContext {
+    val bytes = source.text.utf8
+    val end = if (offset < bytes.len) { offset } else { bytes.len }
+    this.advance(bytes, source.lineStarts[lineIndexAt(source.lineStarts, end)])
+    var tail = CallContextScanner(this.position, this.frames.share())
+    tail.advance(bytes, end)
+    tail.context()
+  }
+}

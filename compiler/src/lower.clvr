@@ -1,0 +1,504 @@
+package i18n.compiler
+
+// Fluent AST -> `RawArena` lowering of patterns, attributes, entries, and files, with
+// L1/L2/L3 syntax/semantic checks.
+
+internal fun emitDiag(
+  diagnostics: &mut Diagnostics,
+  hasFile: Bool,
+  file: &String,
+  code: DiagCode,
+  span: SourceSpan,
+  message: String,
+  hasHelp: Bool,
+  help: String,
+) {
+  var diagnostic = diagError(code, message).withOptFile(hasFile, file.share()).withSpan(span)
+  if (hasHelp) { diagnostic = diagnostic.withHelp(help) }
+  diagnostics.push(diagnostic)
+}
+
+// Text of the run of text elements starting at `start` (the parser emits one per source line).
+private fun joinTextRun(elements: &Buf<AstPatternElement>, start: U64): String {
+  if (start + 1u64 == elements.len || !elements[start + 1u64].isText) {
+    return elements[start].slice.text.share()
+  }
+  var builder = stringBuilder()
+  for (i in start until elements.len) {
+    if (!elements[i].isText) { break }
+    builder.add(elements[i].slice.text)
+  }
+  builder.build()
+}
+
+internal partial fun lowerPattern(
+  source: &SourceText,
+  hasFile: Bool,
+  file: &String,
+  ast: &AstArena,
+  raw: &mut RawArena,
+  diagnostics: &mut Diagnostics,
+  patternIndex: U64,
+  fallbackSpan: SourceSpan,
+  selectDepth: U64,
+): U64 {
+  val astElements = ast.patterns[patternIndex].elements.share()
+  var elements = Buf<RawPatternElement>.withCapacity(astElements.len)
+
+  for (i in 0u64 until astElements.len) {
+    if (astElements[i].isText) {
+      val span = sliceSpan(source, astElements[i].slice)
+      val startsRun = i == 0u64 || !astElements[i - 1u64].isText
+      val text = if (startsRun) { joinTextRun(astElements, i) } else { "" }
+      if (elements.len > 0u64 && elements[elements.len - 1u64].isText) {
+        val lastIndex = elements.len - 1u64
+        val previousSpan = elements[lastIndex].span
+        val previousText = elements[lastIndex].text.share()
+        // A dropped invalid placeable leaves two runs adjacent.
+        val merged = if (startsRun) { "$previousText$text" } else { previousText }
+        elements[lastIndex] = RawPatternElement(true, merged, 0u64, previousSpan.merge(span))
+      } else {
+        elements.push(RawPatternElement(true, text, 0u64, span))
+      }
+    } else {
+      val expressionOption = lowerExpr(
+        source,
+        hasFile,
+        file,
+        ast,
+        raw,
+        diagnostics,
+        astElements[i].expressionIndex,
+        fallbackSpan,
+        selectDepth,
+      )
+      when (expressionOption) {
+        is Some -> {
+          val expressionIndex = expressionOption.value
+          val expressionSpan = raw.expressions[expressionIndex].span()
+          elements.push(RawPatternElement(false, "", expressionIndex, expressionSpan))
+        }
+        None -> {}
+      }
+    }
+  }
+
+  var span = fallbackSpan
+  if (elements.len > 0u64) {
+    span = elements[0u64].span
+    for (i in 1u64 until elements.len) {
+      span = span.merge(elements[i].span)
+    }
+  }
+  raw.addPattern(RawPattern(elements, span))
+}
+
+private partial fun lowerAttributes(
+  source: &SourceText,
+  hasFile: Bool,
+  file: &String,
+  ast: &AstArena,
+  raw: &mut RawArena,
+  diagnostics: &mut Diagnostics,
+  attributes: &Buf<AstAttribute>,
+  ownerId: &String,
+): Buf<RawAttribute> {
+  var output = Buf<RawAttribute>()
+  var seen = Map<String, U64>()
+  var seenSpans = Buf<SourceSpan>()
+  for (i in 0u64 until attributes.len) {
+    val attributeName = attributes[i].id.text.share()
+    val attributeSpan = sliceSpanWithPrefix(source, attributes[i].id, 46u8)
+    val previousOption = seen.get(attributeName)
+    when (previousOption) {
+      is Some -> {
+        val previousSpan = seenSpans[previousOption.value]
+        emitDiag(
+          diagnostics,
+          hasFile,
+          file,
+          DiagCode.E3004,
+          attributeSpan,
+          "duplicate attribute `.$attributeName` on `$ownerId` (previously defined at line ${previousSpan.line}:${previousSpan.column})",
+          false,
+          "",
+        )
+      }
+      None -> {
+        seen.set(attributeName.share(), seenSpans.len)
+        seenSpans.push(attributeSpan)
+      }
+    }
+    val patternIndex = lowerPattern(
+      source,
+      hasFile,
+      file,
+      ast,
+      raw,
+      diagnostics,
+      attributes[i].patternIndex,
+      attributeSpan,
+      0u64,
+    )
+    output.push(RawAttribute(attributeName, attributeSpan, patternIndex))
+  }
+  output
+}
+
+private fun collectSelectorVarRef(selector: &RawSelectSelector, output: &mut Set<String>) {
+  when (selector) {
+    is RawSelectSelector.VarRef -> {
+      val _ = output.add(selector.name.share())
+    }
+    is RawSelectSelector.NumberCall -> {
+      val functionArgument = cloneRawFunctionArg(selector.argument)
+      when (functionArgument) {
+        is RawFunctionArg.VarRef -> {
+          val _ = output.add(functionArgument.name.share())
+        }
+        is RawFunctionArg.NumberLiteral -> {}
+      }
+    }
+    else -> {}
+  }
+}
+
+private partial fun collectSelectorVarsExpr(
+  raw: &RawArena,
+  expression: &RawExpr,
+  output: &mut Set<String>,
+) {
+  when (expression) {
+    is RawExpr.Select -> {
+      collectSelectorVarRef(raw.selectors[expression.selectorIndex], output)
+      val variants = expression.variants.share()
+      for (j in 0u64 until variants.len) {
+        collectSelectorVarsPat(raw, variants[j].patternIndex, output)
+      }
+    }
+    else -> {}
+  }
+}
+
+private partial fun collectSelectorVarsPat(
+  raw: &RawArena,
+  patternIndex: U64,
+  output: &mut Set<String>,
+) {
+  val elements = raw.patterns[patternIndex].elements.share()
+  for (i in 0u64 until elements.len) {
+    if (!elements[i].isText) {
+      collectSelectorVarsExpr(raw, raw.expressions[elements[i].expressionIndex], output)
+    }
+  }
+}
+
+private partial fun lowerEntry(
+  source: &SourceText,
+  hasFile: Bool,
+  file: &String,
+  ast: &AstArena,
+  raw: &mut RawArena,
+  diagnostics: &mut Diagnostics,
+  entry: &AstEntry,
+  seenMessages: &mut Map<String, U64>,
+  seenMessageSpans: &mut Buf<SourceSpan>,
+  seenTerms: &mut Map<String, U64>,
+  seenTermSpans: &mut Buf<SourceSpan>,
+  messages: &mut Buf<RawMessage>,
+  terms: &mut Buf<RawTerm>,
+) {
+  when (entry) {
+    is AstEntry.Message -> {
+      val messageId = entry.id.text.share()
+      val idSpan = sliceSpan(source, entry.id)
+      val previousOption = seenMessages.get(messageId)
+      when (previousOption) {
+        is Some -> {
+          val previousSpan = seenMessageSpans[previousOption.value]
+          emitDiag(
+            diagnostics,
+            hasFile,
+            file,
+            DiagCode.E3004,
+            idSpan,
+            "duplicate message ID `$messageId` (previously defined at line ${previousSpan.line}:${previousSpan.column})",
+            false,
+            "",
+          )
+        }
+        None -> {
+          seenMessages.set(messageId.share(), seenMessageSpans.len)
+          seenMessageSpans.push(idSpan)
+        }
+      }
+
+      val parsedAnnotations =
+        parseAnnotations(source, hasFile, file, diagnostics, entry.commentLines)
+      val hasValue = entry.hasValue
+      val valuePatternIndex = if (hasValue) {
+        lowerPattern(
+          source,
+          hasFile,
+          file,
+          ast,
+          raw,
+          diagnostics,
+          entry.valuePatternIndex,
+          idSpan,
+          0u64
+        )
+      } else {
+        0u64
+      }
+      val attributes =
+        lowerAttributes(source, hasFile, file, ast, raw, diagnostics, entry.attributes, messageId)
+
+      var pluralKinds = parsedAnnotations.pluralKinds.share()
+      if (parsedAnnotations.hasDefaultPlural && pluralKinds.len == 0u64) {
+        var selectorVariables = Set<String>()
+        if (hasValue) {
+          collectSelectorVarsPat(raw, valuePatternIndex, selectorVariables)
+        }
+        for (i in 0u64 until attributes.len) {
+          collectSelectorVarsPat(raw, attributes[i].patternIndex, selectorVariables)
+        }
+        if (selectorVariables.len == 1u64) {
+          for (variableName in selectorVariables) {
+            pluralKinds.push(
+              PluralAnnEntry(
+                variableName.share(),
+                parsedAnnotations.defaultPluralKind,
+                parsedAnnotations.defaultPluralSpan,
+              ),
+            )
+          }
+        }
+      }
+
+      val annotations = MessageAnnotations(
+        parsedAnnotations.parameters.share(),
+        pluralKinds,
+        parsedAnnotations.hasDefaultPlural,
+        parsedAnnotations.defaultPluralKind,
+        parsedAnnotations.defaultPluralSpan,
+      )
+      messages.push(
+        RawMessage(messageId, idSpan, hasValue, valuePatternIndex, attributes, annotations),
+      )
+    }
+    is AstEntry.Term -> {
+      val termId = entry.id.text.share()
+      val idSpan = sliceSpanWithPrefix(source, entry.id, 45u8)
+      val previousOption = seenTerms.get(termId)
+      when (previousOption) {
+        is Some -> {
+          val previousSpan = seenTermSpans[previousOption.value]
+          emitDiag(
+            diagnostics,
+            hasFile,
+            file,
+            DiagCode.E3004,
+            idSpan,
+            "duplicate term ID `-$termId` (previously defined at line ${previousSpan.line}:${previousSpan.column})",
+            false,
+            "",
+          )
+        }
+        None -> {
+          seenTerms.set(termId.share(), seenTermSpans.len)
+          seenTermSpans.push(idSpan)
+        }
+      }
+      val valuePatternIndex =
+        lowerPattern(
+          source,
+          hasFile,
+          file,
+          ast,
+          raw,
+          diagnostics,
+          entry.valuePatternIndex,
+          idSpan,
+          0u64
+        )
+      val attributes =
+        lowerAttributes(source, hasFile, file, ast, raw, diagnostics, entry.attributes, termId)
+      terms.push(RawTerm(termId, idSpan, valuePatternIndex, attributes))
+    }
+  }
+}
+
+partial fun lowerAstFileInto(
+  astFile: &AstFile,
+  ast: &AstArena,
+  raw: &mut RawArena,
+  diagnostics: &mut Diagnostics,
+): RawResource {
+  var callContexts = callContextScannerNew()
+  for (i in 0u64 until astFile.errors.len) {
+    val errorKind = astFile.errors[i].kind
+    val duplicateName = astFile.errors[i].duplicateName.share()
+    val display = astFile.errors[i].display.share()
+    val positionStart = astFile.errors[i].positionStart
+    val positionEnd = astFile.errors[i].positionEnd
+
+    val span = sourceSpanFromOffset(astFile.source, positionStart, positionEnd)
+    val callContext = callContexts.classifyAt(astFile.source, positionStart)
+
+    var code = DiagCode.E2001
+    var message = "Fluent syntax error: $display"
+    when (errorKind) {
+      FluentWireErrorKind.DuplicatedNamedArgument -> when (callContext) {
+        CallContext.Term -> {
+          code = DiagCode.E3006
+          message = "duplicate named argument `$duplicateName` in term call arguments"
+        }
+        CallContext.BuiltinFunction -> {
+          code = DiagCode.E3008
+          message = "duplicate named option `$duplicateName` in built-in function call arguments"
+        }
+        CallContext.Other -> {}
+      }
+      FluentWireErrorKind.ExpectedLiteral -> when (callContext) {
+        CallContext.Term -> {
+          code = DiagCode.E3006
+          message = "named term call argument value must be a string or number literal"
+        }
+        CallContext.BuiltinFunction -> {
+          code = DiagCode.E3008
+          message =
+            "named option value in built-in function call must be a string or number literal"
+        }
+        CallContext.Other -> {}
+      }
+      FluentWireErrorKind.PositionalArgumentFollowsNamed -> when (callContext) {
+        CallContext.Term -> {
+          code = DiagCode.E3006
+          message = "positional argument is not allowed in term call arguments"
+        }
+        CallContext.BuiltinFunction -> {
+          code = DiagCode.E3008
+          message = "positional argument cannot follow named options in built-in function call"
+        }
+        CallContext.Other -> {}
+      }
+      FluentWireErrorKind.Other -> {}
+    }
+
+    diagnostics.push(
+      diagError(code, message)
+        .withOptFile(astFile.hasFile, astFile.file.share())
+        .withSpan(span),
+    )
+  }
+
+  var messages = Buf<RawMessage>()
+  var terms = Buf<RawTerm>()
+  var seenMessages = Map<String, U64>()
+  var seenMessageSpans = Buf<SourceSpan>()
+  var seenTerms = Map<String, U64>()
+  var seenTermSpans = Buf<SourceSpan>()
+
+  for (i in 0u64 until astFile.entries.len) {
+    lowerEntry(
+      astFile.source,
+      astFile.hasFile,
+      astFile.file,
+      ast,
+      raw,
+      diagnostics,
+      astFile.entries[i],
+      seenMessages,
+      seenMessageSpans,
+      seenTerms,
+      seenTermSpans,
+      messages,
+      terms,
+    )
+  }
+
+  RawResource(astFile.hasFile, astFile.file.share(), messages, terms)
+}
+
+data PrevDefLoc(val file: String, val span: SourceSpan)
+
+partial fun lowerLocaleAstFiles(
+  files: &Buf<AstFile>,
+  ast: &AstArena,
+  raw: &mut RawArena,
+  diagnostics: &mut Diagnostics,
+): Buf<RawResource> {
+  var resources = Buf<RawResource>()
+  var seenMessages = Map<String, U64>()
+  var seenMessageLocations = Buf<PrevDefLoc>()
+  var seenTerms = Map<String, U64>()
+  var seenTermLocations = Buf<PrevDefLoc>()
+
+  for (i in 0u64 until files.len) {
+    val resource = lowerAstFileInto(files[i], ast, raw, diagnostics)
+    val fileText = files[i].file.share()
+
+    var localMessages = Set<String>()
+    for (j in 0u64 until resource.messages.len) {
+      val messageId = resource.messages[j].id.share()
+      val messageSpan = resource.messages[j].span
+      if (!localMessages.contains(messageId)) {
+        val _ = localMessages.add(messageId.share())
+        val previousOption = seenMessages.get(messageId)
+        when (previousOption) {
+          is Some -> {
+            val previousIndex = previousOption.value
+            val previousFile = seenMessageLocations[previousIndex].file.share()
+            val previousSpan = seenMessageLocations[previousIndex].span
+            diagnostics.push(
+              diagError(
+                DiagCode.E3004,
+                "duplicate message ID `$messageId` (previously defined at $previousFile:${previousSpan.line}:${previousSpan.column})",
+              )
+                .withFile(fileText.share())
+                .withSpan(messageSpan),
+            )
+          }
+          None -> {
+            seenMessages.set(messageId, seenMessageLocations.len)
+            seenMessageLocations.push(PrevDefLoc(fileText.share(), messageSpan))
+          }
+        }
+      }
+    }
+
+    var localTerms = Set<String>()
+    for (j in 0u64 until resource.terms.len) {
+      val termId = resource.terms[j].id.share()
+      val termSpan = resource.terms[j].span
+      if (!localTerms.contains(termId)) {
+        val _ = localTerms.add(termId.share())
+        val previousOption = seenTerms.get(termId)
+        when (previousOption) {
+          is Some -> {
+            val previousIndex = previousOption.value
+            val previousFile = seenTermLocations[previousIndex].file.share()
+            val previousSpan = seenTermLocations[previousIndex].span
+            diagnostics.push(
+              diagError(
+                DiagCode.E3004,
+                "duplicate term ID `-$termId` (previously defined at $previousFile:${previousSpan.line}:${previousSpan.column})",
+              )
+                .withFile(fileText.share())
+                .withSpan(termSpan),
+            )
+          }
+          None -> {
+            seenTerms.set(termId, seenTermLocations.len)
+            seenTermLocations.push(PrevDefLoc(fileText.share(), termSpan))
+          }
+        }
+      }
+    }
+
+    resources.push(resource)
+  }
+
+  resources
+}

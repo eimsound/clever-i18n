@@ -1,0 +1,370 @@
+import i18n.*
+
+fun expectOk(result: Result<Locale, LocaleError>, expected: Locale): Bool = when (result) {
+  is Ok -> result.value == expected
+  is Err -> false
+}
+
+fun expectErr(result: Result<Locale, LocaleError>, expected: LocaleError): Bool = when (result) {
+  is Ok -> false
+  is Err -> result.error == expected
+}
+
+fun assertBool(output: &mut Out, condition: Bool, message: &Bytes): Bool {
+  if (!condition) {
+    output.println(message)
+    return false
+  }
+  true
+}
+
+fun testValidLocales(output: &mut Out): Bool {
+  if (!expectOk(parseLocale("en"), Locale("en", "", "", ""))) {
+    output.println(b"FAIL parse en")
+    return false
+  }
+  if (!expectOk(parseLocale("ZH"), Locale("zh", "", "", ""))) {
+    output.println(b"FAIL parse ZH")
+    return false
+  }
+  if (!expectOk(parseLocale("yue"), Locale("yue", "", "", ""))) {
+    output.println(b"FAIL parse yue")
+    return false
+  }
+  val traditionalChineseResult = parseLocale("zh_hant_tw")
+  when (traditionalChineseResult) {
+    is Ok -> {
+      if (traditionalChineseResult.value != Locale("zh", "Hant", "TW", "")) {
+        output.println(b"FAIL parse zh_hant_tw")
+        return false
+      }
+      if (traditionalChineseResult.value.toTag() != "zh-Hant-TW") {
+        output.println(b"FAIL toTag zh-Hant-TW")
+        return false
+      }
+    }
+    is Err -> {
+      output.println(b"FAIL parse zh_hant_tw err")
+      return false
+    }
+  }
+  if (!expectOk(parseLocale("es-419"), Locale("es", "", "419", ""))) {
+    output.println(b"FAIL parse es-419")
+    return false
+  }
+  if (!expectOk(parseLocale("sr_LATN_rs"), Locale("sr", "Latn", "RS", ""))) {
+    output.println(b"FAIL parse sr_LATN_rs")
+    return false
+  }
+  if (!expectOk(parseLocale("de-DE-1901"), Locale("de", "", "DE", "1901"))) {
+    output.println(b"FAIL parse de-DE-1901")
+    return false
+  }
+  val slovenianResult = parseLocale("sl_ROZAJ_biske_1994")
+  when (slovenianResult) {
+    is Ok -> {
+      if (slovenianResult.value != Locale("sl", "", "", "rozaj-biske-1994")) {
+        output.println(b"FAIL parse sl_ROZAJ_biske_1994")
+        return false
+      }
+      if (slovenianResult.value.toTag() != "sl-rozaj-biske-1994") {
+        output.println(b"FAIL toTag variants")
+        return false
+      }
+    }
+    is Err -> {
+      output.println(b"FAIL parse sl_ROZAJ_biske_1994 err")
+      return false
+    }
+  }
+  if (
+    !expectOk(
+      parseLocale("en-Latn-US-val1a-val2b-val3c-1901"),
+      Locale("en", "Latn", "US", "val1a-val2b-val3c-1901"),
+    )
+  ) {
+    output.println(b"FAIL parse 4 variants")
+    return false
+  }
+  true
+}
+
+fun testInvalidLocales(output: &mut Out): Bool {
+  if (!expectErr(parseLocale(""), LocaleError.Empty)) {
+    output.println(b"FAIL empty")
+    return false
+  }
+  if (!expectErr(parseLocale("en@US"), LocaleError.InvalidChar(2u64))) {
+    output.println(b"FAIL invalid char @")
+    return false
+  }
+  if (!expectErr(parseLocale("!en"), LocaleError.InvalidChar(0u64))) {
+    output.println(b"FAIL invalid char !")
+    return false
+  }
+  if (!expectErr(parseLocale("en-US!"), LocaleError.InvalidChar(5u64))) {
+    output.println(b"FAIL invalid char trailing !")
+    return false
+  }
+  if (!expectErr(parseLocale("-en"), LocaleError.InvalidSubtag(0u64))) {
+    output.println(b"FAIL leading sep")
+    return false
+  }
+  if (!expectErr(parseLocale("en-"), LocaleError.InvalidSubtag(2u64))) {
+    output.println(b"FAIL trailing sep")
+    return false
+  }
+  if (!expectErr(parseLocale("en--US"), LocaleError.InvalidSubtag(3u64))) {
+    output.println(b"FAIL consecutive sep")
+    return false
+  }
+  if (!expectErr(parseLocale("a"), LocaleError.InvalidLanguage)) {
+    output.println(b"FAIL short lang")
+    return false
+  }
+  if (!expectErr(parseLocale("abcd"), LocaleError.InvalidLanguage)) {
+    output.println(b"FAIL long lang")
+    return false
+  }
+  if (!expectErr(parseLocale("12"), LocaleError.InvalidLanguage)) {
+    output.println(b"FAIL numeric lang")
+    return false
+  }
+  if (!expectErr(parseLocale("zh-TW-Hant"), LocaleError.InvalidSubtag(6u64))) {
+    output.println(b"FAIL script after region")
+    return false
+  }
+  if (!expectErr(parseLocale("zh-Hans-Hant"), LocaleError.InvalidSubtag(8u64))) {
+    output.println(b"FAIL duplicate script")
+    return false
+  }
+  if (!expectErr(parseLocale("en-US-GB"), LocaleError.InvalidSubtag(6u64))) {
+    output.println(b"FAIL duplicate region")
+    return false
+  }
+  if (!expectErr(parseLocale("de-1901-DE"), LocaleError.InvalidSubtag(8u64))) {
+    output.println(b"FAIL region after variant")
+    return false
+  }
+  if (!expectErr(parseLocale("en-a123"), LocaleError.InvalidSubtag(3u64))) {
+    output.println(b"FAIL bad 4-char subtag")
+    return false
+  }
+  if (!expectErr(parseLocale("sl-rozaj-ROZAJ"), LocaleError.InvalidSubtag(9u64))) {
+    output.println(b"FAIL duplicate variant")
+    return false
+  }
+  if (!expectErr(parseLocale("en-var11-var22-var33-var44-var55"), LocaleError.TooManyVariants)) {
+    output.println(b"FAIL too many variants")
+    return false
+  }
+  if (!expectErr(parseLocale("en-x-foo"), LocaleError.InvalidSubtag(3u64))) {
+    output.println(b"FAIL private-use extension en-x-foo")
+    return false
+  }
+  if (!expectErr(parseLocale("en-u-ca-gregory"), LocaleError.InvalidSubtag(3u64))) {
+    output.println(b"FAIL unicode extension en-u-ca-gregory")
+    return false
+  }
+  if (!expectErr(parseLocale("zh-中文"), LocaleError.InvalidChar(3u64))) {
+    output.println(b"FAIL multi-byte UTF-8 tag")
+    return false
+  }
+  true
+}
+
+fun testDirection(output: &mut Out): Bool {
+  val arabic = Locale("ar", "", "", "")
+  val arabicLatin = Locale("ar", "Latn", "", "")
+  val uyghur = Locale("ug", "", "", "")
+  val uyghurLatin = Locale("ug", "Latn", "", "")
+  val englishArabic = Locale("en", "Arab", "", "")
+  val hebrew = Locale("he", "", "IL", "")
+  val centralKurdish = Locale("ckb", "", "", "")
+  val traditionalChinese = Locale("zh", "Hant", "TW", "")
+  val chineseArabic = Locale("zh", "Arab", "", "")
+  val syriac = Locale("en", "Syrc", "", "")
+  val yezidi = Locale("ku", "Yezi", "", "")
+
+  if (
+    !assertBool(
+      output,
+      arabic.direction() == TextDirection.Rtl && isRtl(arabic.direction()),
+      b"FAIL ar rtl",
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertBool(
+      output,
+      arabicLatin.direction() == TextDirection.Ltr && !isRtl(arabicLatin.direction()),
+      b"FAIL ar-Latn ltr",
+    )
+  ) {
+    return false
+  }
+  if (!assertBool(output, uyghur.direction() == TextDirection.Rtl, b"FAIL ug rtl")) {
+    return false
+  }
+  if (
+    !assertBool(output, uyghurLatin.direction() == TextDirection.Ltr, b"FAIL ug-Latn ltr")
+  ) {
+    return false
+  }
+  if (
+    !assertBool(output, englishArabic.direction() == TextDirection.Rtl, b"FAIL en-Arab rtl")
+  ) {
+    return false
+  }
+  if (!assertBool(output, hebrew.direction() == TextDirection.Rtl, b"FAIL he-IL rtl")) {
+    return false
+  }
+  if (!assertBool(output, centralKurdish.direction() == TextDirection.Rtl, b"FAIL ckb rtl")) {
+    return false
+  }
+  if (
+    !assertBool(
+      output,
+      traditionalChinese.direction() == TextDirection.Ltr,
+      b"FAIL zh-Hant-TW ltr",
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertBool(output, chineseArabic.direction() == TextDirection.Rtl, b"FAIL zh-Arab rtl")
+  ) {
+    return false
+  }
+  if (!assertBool(output, syriac.direction() == TextDirection.Rtl, b"FAIL Syrc rtl")) {
+    return false
+  }
+  if (!assertBool(output, yezidi.direction() == TextDirection.Rtl, b"FAIL Yezi rtl")) {
+    return false
+  }
+  true
+}
+
+fun testParentAndFallback(output: &mut Out): Bool {
+  val full = Locale("zh", "Hant", "TW", "1901")
+  if (!assertBool(output, full.specificity() == 3u8, b"FAIL spec 3")) { return false }
+
+  val firstParent = full.parent()
+  if (
+    firstParent == null ||
+      firstParent != Locale("zh", "Hant", "TW", "") ||
+      firstParent.specificity() != 2u8
+  ) {
+    output.println(b"FAIL parent 1")
+    return false
+  }
+  val secondParent = firstParent.parent()
+  if (
+    secondParent == null ||
+      secondParent != Locale("zh", "Hant", "", "") ||
+      secondParent.specificity() != 1u8
+  ) {
+    output.println(b"FAIL parent 2")
+    return false
+  }
+  val thirdParent = secondParent.parent()
+  if (
+    thirdParent == null ||
+      thirdParent != Locale("zh", "", "", "") ||
+      thirdParent.specificity() != 0u8
+  ) {
+    output.println(b"FAIL parent 3")
+    return false
+  }
+  if (thirdParent.parent() != null) {
+    output.println(b"FAIL parent 4 should be null")
+    return false
+  }
+
+  val multiVariantResult = parseLocale("sl-rozaj-biske")
+  when (multiVariantResult) {
+    is Ok -> {
+      val multiVariantParent = multiVariantResult.value.parent()
+      if (
+        multiVariantParent == null ||
+          multiVariantParent != Locale("sl", "", "", "") ||
+          multiVariantParent.parent() != null
+      ) {
+        output.println(b"FAIL multi-variant sl-rozaj-biske parent")
+        return false
+      }
+    }
+    is Err -> {
+      output.println(b"FAIL parse sl-rozaj-biske")
+      return false
+    }
+  }
+
+  val english = Locale("en", "", "", "")
+  val traditionalChinese = Locale("zh", "Hant", "TW", "")
+  val chain = traditionalChinese.fallbackChain(english)
+  if (
+    chain.len != 4u64 ||
+      chain[0u64].toTag() != "zh-Hant-TW" ||
+      chain[1u64].toTag() != "zh-Hant" ||
+      chain[2u64].toTag() != "zh" ||
+      chain[3u64].toTag() != "en"
+  ) {
+    output.println(b"FAIL fallbackChain zh-Hant-TW")
+    return false
+  }
+
+  val englishUs = Locale("en", "", "US", "")
+  val deduplicated = englishUs.fallbackChain(english)
+  if (
+    deduplicated.len != 2u64 ||
+      deduplicated[0u64].toTag() != "en-US" ||
+      deduplicated[1u64].toTag() != "en"
+  ) {
+    output.println(b"FAIL fallbackChain dedup")
+    return false
+  }
+
+  val selfDefault = english.fallbackChain(english)
+  if (selfDefault.len != 1u64 || selfDefault[0u64].toTag() != "en") {
+    output.println(b"FAIL fallbackChain self")
+    return false
+  }
+
+  var supported = Buf<Locale>()
+  supported.push(Locale("en", "", "", ""))
+  supported.push(Locale("zh", "Hans", "", ""))
+  supported.push(Locale("zh", "Hant", "", ""))
+  supported.push(Locale("ar", "", "", ""))
+
+  val firstRequest = Locale("zh", "Hant", "HK", "")
+  if (matchLocale(firstRequest, supported, 0u64) != 2u64) {
+    output.println(b"FAIL matchLocale zh-Hant-HK -> zh-Hant")
+    return false
+  }
+  val secondRequest = Locale("ar", "", "EG", "")
+  if (matchLocale(secondRequest, supported, 0u64) != 3u64) {
+    output.println(b"FAIL matchLocale ar-EG -> ar")
+    return false
+  }
+  val thirdRequest = Locale("fr", "", "CA", "")
+  if (matchLocale(thirdRequest, supported, 0u64) != 0u64) {
+    output.println(b"FAIL matchLocale fr-CA -> default en")
+    return false
+  }
+  true
+}
+
+fun main(io: Io): U8 {
+  if (!testValidLocales(io.out)) { return 1u8 }
+  if (!testInvalidLocales(io.out)) { return 1u8 }
+  if (!testDirection(io.out)) { return 1u8 }
+  if (!testParentAndFallback(io.out)) { return 1u8 }
+  if (TextDirection.Ltr.isRtl() || !TextDirection.Rtl.isRtl()) {
+    io.out.println(b"FAIL TextDirection.isRtl method")
+    return 1u8
+  }
+  io.out.println(b"ok i18n locale_test")
+  0u8
+}

@@ -1,0 +1,306 @@
+package i18n.compiler
+
+import std.strings.*
+
+@derive(Eq, Ord, Show)
+enum DiagCode: U8 {
+  E1001 = 0,
+  E1002 = 1,
+  E1003 = 2,
+  E1004 = 3,
+  E1005 = 4,
+  E2001 = 5,
+  E2101 = 6,
+  E2102 = 7,
+  E2103 = 8,
+  E2104 = 9,
+  E2105 = 10,
+  E2201 = 11,
+  E3001 = 12,
+  E3002 = 13,
+  E3003 = 14,
+  E3004 = 15,
+  E3005 = 16,
+  E3006 = 17,
+  E3007 = 18,
+  E3008 = 19,
+  E4001 = 20,
+  E4002 = 21,
+  E4003 = 22,
+  E4004 = 23,
+  E4005 = 24,
+  E5001 = 25,
+  E5002 = 26,
+}
+
+impl DiagCode {
+  fun asStr(&this): String = when (this) {
+    DiagCode.E1001 -> "E1001"
+    DiagCode.E1002 -> "E1002"
+    DiagCode.E1003 -> "E1003"
+    DiagCode.E1004 -> "E1004"
+    DiagCode.E1005 -> "E1005"
+    DiagCode.E2001 -> "E2001"
+    DiagCode.E2101 -> "E2101"
+    DiagCode.E2102 -> "E2102"
+    DiagCode.E2103 -> "E2103"
+    DiagCode.E2104 -> "E2104"
+    DiagCode.E2105 -> "E2105"
+    DiagCode.E2201 -> "E2201"
+    DiagCode.E3001 -> "E3001"
+    DiagCode.E3002 -> "E3002"
+    DiagCode.E3003 -> "E3003"
+    DiagCode.E3004 -> "E3004"
+    DiagCode.E3005 -> "E3005"
+    DiagCode.E3006 -> "E3006"
+    DiagCode.E3007 -> "E3007"
+    DiagCode.E3008 -> "E3008"
+    DiagCode.E4001 -> "E4001"
+    DiagCode.E4002 -> "E4002"
+    DiagCode.E4003 -> "E4003"
+    DiagCode.E4004 -> "E4004"
+    DiagCode.E4005 -> "E4005"
+    DiagCode.E5001 -> "E5001"
+    DiagCode.E5002 -> "E5002"
+  }
+}
+
+@derive(Eq, Show)
+enum Severity: U8 {
+  Error = 0,
+  Warning = 1,
+}
+
+impl Severity {
+  fun asStr(&this): String = when (this) {
+    Severity.Error -> "error"
+    Severity.Warning -> "warning"
+  }
+}
+
+// `U32` fields because almost every IR node holds a span. The wire format already limits a file to
+// `U32` bytes.
+@derive(Eq, Show)
+data SourceSpan(
+  val start: U32,
+  val end: U32,
+  val line: U32,
+  val column: U32,
+)
+
+private fun isUtf8Continuation(byte: U8): Bool = (byte & 0xC0u8) == 0x80u8
+
+const CHAR_BLOCK: U64 = 256u64
+
+// Source text with the byte offset of every line start and the number of characters before every
+// `CHAR_BLOCK`-th byte, so spans resolve in O(log lines) instead of rescanning the file or line.
+data SourceText(val text: String, val lineStarts: Buf<U64>, val blockCharacters: Buf<U64>)
+
+fun sourceText(text: String): SourceText {
+  var starts = Buf<U64>()
+  starts.push(0u64)
+  var blockCharacters = Buf<U64>()
+  var characterCount = 0u64
+  val bytes = text.utf8
+  for (i in 0u64 until bytes.len) {
+    if (i % CHAR_BLOCK == 0u64) { blockCharacters.push(characterCount) }
+    if (bytes[i] == 10u8) { starts.push(i + 1u64) }
+    if (!isUtf8Continuation(bytes[i])) { characterCount = characterCount + 1u64 }
+  }
+  if (bytes.len % CHAR_BLOCK == 0u64) { blockCharacters.push(characterCount) }
+  SourceText(text, starts, blockCharacters)
+}
+
+private fun countChars(bytes: &Bytes, start: U64, end: U64): U64 {
+  var count = 0u64
+  for (i in start until end) {
+    if (!isUtf8Continuation(bytes[i])) { count = count + 1u64 }
+  }
+  count
+}
+
+// Characters between `start` and `end`, which lie on character boundaries.
+private fun charDistance(source: &SourceText, start: U64, end: U64): U64 {
+  val bytes = source.text.utf8
+  if (end - start < CHAR_BLOCK) { return countChars(bytes, start, end) }
+  val startBlock = start / CHAR_BLOCK
+  val endBlock = end / CHAR_BLOCK
+  (source.blockCharacters[endBlock] + countChars(bytes, endBlock * CHAR_BLOCK, end)) -
+    (source.blockCharacters[startBlock] + countChars(bytes, startBlock * CHAR_BLOCK, start))
+}
+
+// Index of the last line starting at or before `offset`.
+internal fun lineIndexAt(lineStarts: &Buf<U64>, offset: U64): U64 {
+  var lowerBound = 0u64
+  var upperBound = lineStarts.len
+  while (upperBound - lowerBound > 1u64) decreases (upperBound - lowerBound) {
+    val middle = lowerBound + (upperBound - lowerBound) / 2u64
+    if (lineStarts[middle] <= offset) { lowerBound = middle } else { upperBound = middle }
+  }
+  lowerBound
+}
+
+fun sourceSpanFromOffset(source: &SourceText, start: U64, end: U64): SourceSpan {
+  val bytes = source.text.utf8
+  val byteLength = bytes.len
+
+  var clampedStart = if (start < byteLength) { start } else { byteLength }
+  while (clampedStart > 0u64 && clampedStart < byteLength && isUtf8Continuation(bytes[clampedStart]))
+    decreases (clampedStart)
+  {
+    clampedStart = clampedStart - 1u64
+  }
+
+  var clampedEnd = if (end > clampedStart) { end } else { clampedStart }
+  if (clampedEnd > byteLength) { clampedEnd = byteLength }
+  while (clampedEnd > clampedStart && clampedEnd < byteLength && isUtf8Continuation(bytes[clampedEnd]))
+    decreases (clampedEnd - clampedStart)
+  {
+    clampedEnd = clampedEnd - 1u64
+  }
+
+  val lineIndex = lineIndexAt(source.lineStarts, clampedStart)
+  val column = charDistance(source, source.lineStarts[lineIndex], clampedStart) + 1u64
+  SourceSpan(
+    clampedStart.checkedU32(),
+    clampedEnd.checkedU32(),
+    (lineIndex + 1u64).checkedU32(),
+    column.checkedU32(),
+  )
+}
+
+fun sourceSpanPoint(source: &SourceText, offset: U64): SourceSpan =
+  sourceSpanFromOffset(source, offset, offset)
+
+impl SourceSpan {
+  fun merge(&this, other: &SourceSpan): SourceSpan {
+    val maximumEnd = if (this.end >= other.end) { this.end } else { other.end }
+    if (this.start <= other.start) {
+      SourceSpan(this.start, maximumEnd, this.line, this.column)
+    } else {
+      SourceSpan(other.start, maximumEnd, other.line, other.column)
+    }
+  }
+}
+
+data Diagnostic(
+  val code: DiagCode,
+  val severity: Severity,
+  val hasFile: Bool,
+  val file: String,
+  val hasSpan: Bool,
+  val span: SourceSpan,
+  val message: String,
+  val hasHelp: Bool,
+  val help: String,
+)
+
+fun zeroSpan(): SourceSpan = SourceSpan(0u32, 0u32, 1u32, 1u32)
+
+fun diagError(code: DiagCode, message: String): Diagnostic =
+  Diagnostic(code, Severity.Error, false, "", false, zeroSpan(), message, false, "")
+
+fun diagWarning(code: DiagCode, message: String): Diagnostic =
+  Diagnostic(code, Severity.Warning, false, "", false, zeroSpan(), message, false, "")
+
+impl Diagnostic {
+  fun withFile(this, file: String): Diagnostic = this.copy(hasFile = true, file = file)
+
+  fun withOptFile(this, hasFile: Bool, file: String): Diagnostic =
+    this.copy(hasFile = hasFile, file = file)
+
+  fun withSpan(this, span: SourceSpan): Diagnostic = this.copy(hasSpan = true, span = span)
+
+  fun withOptSpan(this, hasSpan: Bool, span: SourceSpan): Diagnostic =
+    this.copy(hasSpan = hasSpan, span = span)
+
+  fun withHelp(this, help: String): Diagnostic = this.copy(hasHelp = true, help = help)
+
+  fun render(&this): String {
+    var builder = stringBuilder()
+    builder.add(this.severity.asStr())
+    builder.add("[")
+    builder.add(this.code.asStr())
+    builder.add("]: ")
+    builder.add(this.message)
+    if (this.hasFile) {
+      builder.add("\n  --> ")
+      builder.add(this.file)
+      if (this.hasSpan) {
+        builder.add(":")
+        builder.addU64(this.span.line.toU64())
+        builder.add(":")
+        builder.addU64(this.span.column.toU64())
+      }
+    } else if (this.hasSpan) {
+      builder.add("\n  --> <input>:")
+      builder.addU64(this.span.line.toU64())
+      builder.add(":")
+      builder.addU64(this.span.column.toU64())
+    }
+    if (this.hasHelp) {
+      builder.add("\n  help: ")
+      builder.add(this.help)
+    }
+    builder.build()
+  }
+}
+
+data Diagnostics(val items: Buf<Diagnostic>)
+
+fun diagnosticsNew(): Diagnostics = Diagnostics(Buf<Diagnostic>())
+
+impl Diagnostics {
+  fun push(&mut this, diagnostic: Diagnostic) {
+    this.items.push(diagnostic)
+  }
+
+  fun hasErrors(&this): Bool = this.hasErrorsSince(0u64)
+
+  // Whether any diagnostic from index `start` on is an error.
+  fun hasErrorsSince(&this, start: U64): Bool {
+    for (i in start until this.items.len) {
+      if (this.items[i].severity == Severity.Error) { return true }
+    }
+    false
+  }
+
+  fun isEmpty(&this): Bool = this.items.len == 0u64
+
+  fun len(&this): U64 = this.items.len
+
+  fun renderAll(&this): String {
+    val count = this.items.len
+    if (count == 0u64) { return "" }
+    var builder = stringBuilder()
+    for (i in 0u64 until count) {
+      if (i > 0u64) { builder.add("\n\n") }
+      builder.add(this.items[i].render())
+    }
+    builder.build()
+  }
+}
+
+fun wireWriteDiagnostic(output: &mut Buf<U8>, diagnostic: &Diagnostic) {
+  wireWriteU8(output, diagnostic.code.discriminant)
+  wireWriteU8(output, diagnostic.severity.discriminant)
+  wireWriteBool(output, diagnostic.hasFile)
+  if (diagnostic.hasFile) { wireWriteString(output, diagnostic.file) }
+  wireWriteBool(output, diagnostic.hasSpan)
+  if (diagnostic.hasSpan) {
+    wireWriteU64(output, diagnostic.span.start.toU64())
+    wireWriteU64(output, diagnostic.span.end.toU64())
+    wireWriteU64(output, diagnostic.span.line.toU64())
+    wireWriteU64(output, diagnostic.span.column.toU64())
+  }
+  wireWriteString(output, diagnostic.message)
+  wireWriteBool(output, diagnostic.hasHelp)
+  if (diagnostic.hasHelp) { wireWriteString(output, diagnostic.help) }
+}
+
+fun wireWriteDiagnostics(output: &mut Buf<U8>, diagnostics: &Diagnostics) {
+  wireWriteU32(output, diagnostics.items.len.checkedU32())
+  for (i in 0u64 until diagnostics.items.len) {
+    wireWriteDiagnostic(output, diagnostics.items[i])
+  }
+}

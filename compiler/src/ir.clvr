@@ -1,0 +1,319 @@
+package i18n.compiler
+
+import i18n.*
+
+// Flat arena-indexed Lowered Fluent IR (L1 + L2 + L3) in pure Clever.
+// Uses U64 arena indices so all IR types are non-recursive, Copy-handle friendly, and zero-overhead.
+
+enum ParamTypeAnnotation {
+  String,
+  I64,
+  U64,
+  Decimal,
+  DateTime,
+  Enum(val variants: Buf<String>),
+}
+
+internal fun cloneParamTypeAnn(parameterType: &ParamTypeAnnotation): ParamTypeAnnotation =
+  when (parameterType) {
+    ParamTypeAnnotation.String -> ParamTypeAnnotation.String
+    ParamTypeAnnotation.I64 -> ParamTypeAnnotation.I64
+    ParamTypeAnnotation.U64 -> ParamTypeAnnotation.U64
+    ParamTypeAnnotation.Decimal -> ParamTypeAnnotation.Decimal
+    ParamTypeAnnotation.DateTime -> ParamTypeAnnotation.DateTime
+    is ParamTypeAnnotation.Enum -> ParamTypeAnnotation.Enum(parameterType.variants.share())
+  }
+
+internal fun paramAnnotationsCompatible(
+  left: &ParamTypeAnnotation,
+  right: &ParamTypeAnnotation,
+): Bool =
+  when (left) {
+    ParamTypeAnnotation.String -> when (right) { ParamTypeAnnotation.String -> true; else -> false }
+    ParamTypeAnnotation.I64 -> when (right) { ParamTypeAnnotation.I64 -> true; else -> false }
+    ParamTypeAnnotation.U64 -> when (right) { ParamTypeAnnotation.U64 -> true; else -> false }
+    ParamTypeAnnotation.Decimal -> when (right) { ParamTypeAnnotation.Decimal -> true; else -> false }
+    ParamTypeAnnotation.DateTime -> when (right) { ParamTypeAnnotation.DateTime -> true; else -> false }
+    is ParamTypeAnnotation.Enum -> when (right) {
+      is ParamTypeAnnotation.Enum -> {
+        var leftSet = Set<String>()
+        for (i in 0u64 until left.variants.len) { val _ = leftSet.add(left.variants[i].share()) }
+        var rightSet = Set<String>()
+        for (i in 0u64 until right.variants.len) { val _ = rightSet.add(right.variants[i].share()) }
+        if (leftSet.len != rightSet.len) {
+          false
+        } else {
+          var allEqual = true
+          for (variant in leftSet) {
+            if (!rightSet.contains(variant)) { allEqual = false }
+          }
+          allEqual
+        }
+      }
+      else -> false
+    }
+  }
+
+data ParamAnnEntry(val name: String, val parameterType: ParamTypeAnnotation, val span: SourceSpan)
+
+data PluralAnnEntry(val name: String, val kind: PluralKind, val span: SourceSpan)
+
+data MessageAnnotations(
+  val parameters: Buf<ParamAnnEntry>,
+  val pluralKinds: Buf<PluralAnnEntry>,
+  val hasDefaultPlural: Bool,
+  val defaultPluralKind: PluralKind,
+  val defaultPluralSpan: SourceSpan,
+)
+
+fun messageAnnotationsEmpty(): MessageAnnotations =
+  MessageAnnotations(
+    Buf<ParamAnnEntry>(),
+    Buf<PluralAnnEntry>(),
+    false,
+    PluralKind.Cardinal,
+    zeroSpan()
+  )
+
+data FoundPluralAnn(val found: Bool, val kind: PluralKind, val span: SourceSpan)
+
+impl MessageAnnotations {
+  fun findParamIdx(&this, name: &String): U64? {
+    for (i in 0u64 until this.parameters.len) {
+      if (this.parameters[i].name == name) { return i }
+    }
+    null
+  }
+
+  fun pluralKindFor(&this, variableName: &String): FoundPluralAnn {
+    for (i in 0u64 until this.pluralKinds.len) {
+      if (this.pluralKinds[i].name == variableName) {
+        return FoundPluralAnn(true, this.pluralKinds[i].kind, this.pluralKinds[i].span)
+      }
+    }
+    if (this.hasDefaultPlural) {
+      return FoundPluralAnn(true, this.defaultPluralKind, this.defaultPluralSpan)
+    }
+    FoundPluralAnn(false, PluralKind.Cardinal, zeroSpan())
+  }
+}
+
+@derive(Eq, Ord, Show)
+enum NumberValue {
+  Int(val value: I64),
+  Decimal(val negative: Bool, val integerPart: U64, val fractionalDigits: U64, val scale: U8),
+}
+
+fun pluralOperandsFromNumber(value: &NumberValue): PluralOperands = when (value) {
+  is NumberValue.Int -> pluralOperandsI64(value.value)
+  is NumberValue.Decimal ->
+    decimalValue(
+      value.negative,
+      value.integerPart,
+      value.fractionalDigits,
+      value.scale
+    ).toPluralOperands()
+}
+
+@derive(Eq, Ord, Show)
+enum BuiltinFunction: U8 {
+  Number = 0,
+  DateTime = 1,
+}
+
+impl BuiltinFunction {
+  fun asStr(&this): String = when (this) {
+    BuiltinFunction.Number -> "NUMBER"
+    BuiltinFunction.DateTime -> "DATETIME"
+  }
+}
+
+enum RawLiteral {
+  Str(val value: String, val span: SourceSpan),
+  Num(val raw: String, val value: NumberValue, val span: SourceSpan),
+}
+
+impl RawLiteral {
+  fun span(&this): SourceSpan = when (this) {
+    is RawLiteral.Str -> this.span
+    is RawLiteral.Num -> this.span
+  }
+}
+
+internal fun cloneRawLiteral(literal: &RawLiteral): RawLiteral = when (literal) {
+  is RawLiteral.Str -> RawLiteral.Str(literal.value.share(), literal.span)
+  is RawLiteral.Num -> RawLiteral.Num(literal.raw.share(), literal.value, literal.span)
+}
+
+data RawNamedArg(val name: String, val value: RawLiteral, val span: SourceSpan)
+
+enum RawFunctionArg {
+  VarRef(val name: String, val span: SourceSpan),
+  NumberLiteral(val raw: String, val value: NumberValue, val span: SourceSpan),
+}
+
+impl RawFunctionArg {
+  fun span(&this): SourceSpan = when (this) {
+    is RawFunctionArg.VarRef -> this.span
+    is RawFunctionArg.NumberLiteral -> this.span
+  }
+}
+
+internal fun cloneRawFunctionArg(argument: &RawFunctionArg): RawFunctionArg = when (argument) {
+  is RawFunctionArg.VarRef -> RawFunctionArg.VarRef(argument.name.share(), argument.span)
+  is RawFunctionArg.NumberLiteral -> RawFunctionArg.NumberLiteral(
+    argument.raw.share(),
+    argument.value,
+    argument.span
+  )
+}
+
+enum RawVariantKey {
+  Identifier(val name: String),
+  Number(val raw: String, val value: NumberValue),
+}
+
+internal fun cloneRawVariantKey(key: &RawVariantKey): RawVariantKey = when (key) {
+  is RawVariantKey.Identifier -> RawVariantKey.Identifier(key.name.share())
+  is RawVariantKey.Number -> RawVariantKey.Number(key.raw.share(), key.value)
+}
+
+// Element inside a RawPattern (non-recursive: a placeable references `RawArena.expressions[expressionIndex]`).
+data RawPatternElement(
+  val isText: Bool,
+  val text: String,
+  val expressionIndex: U64,
+  val span: SourceSpan,
+)
+
+data RawPattern(val elements: Buf<RawPatternElement>, val span: SourceSpan)
+
+data RawVariant(
+  val key: RawVariantKey,
+  val patternIndex: U64,
+  val isDefault: Bool,
+  val span: SourceSpan,
+)
+
+enum RawSelectSelector {
+  VarRef(val name: String, val span: SourceSpan),
+  StringLiteral(val value: String, val span: SourceSpan),
+  NumberLiteral(val raw: String, val value: NumberValue, val span: SourceSpan),
+  TermAttr(
+    val name: String,
+    val attribute: String,
+    val arguments: Buf<RawNamedArg>,
+    val span: SourceSpan
+  ),
+  NumberCall(val argument: RawFunctionArg, val options: Buf<RawNamedArg>, val span: SourceSpan),
+}
+
+impl RawSelectSelector {
+  fun span(&this): SourceSpan = when (this) {
+    is RawSelectSelector.VarRef -> this.span
+    is RawSelectSelector.StringLiteral -> this.span
+    is RawSelectSelector.NumberLiteral -> this.span
+    is RawSelectSelector.TermAttr -> this.span
+    is RawSelectSelector.NumberCall -> this.span
+  }
+}
+
+// Lowered expression (non-recursive: Select references `RawArena.selectors[selectorIndex]` and variants with `patternIndex`).
+enum RawExpr {
+  StringLiteral(val value: String, val span: SourceSpan),
+  NumberLiteral(val raw: String, val value: NumberValue, val span: SourceSpan),
+  VarRef(val name: String, val span: SourceSpan),
+  TermRef(
+    val name: String,
+    val hasAttribute: Bool,
+    val attribute: String,
+    val arguments: Buf<RawNamedArg>,
+    val span: SourceSpan
+  ),
+  MessageRef(val name: String, val hasAttribute: Bool, val attribute: String, val span: SourceSpan),
+  FunctionCall(
+    val function: BuiltinFunction,
+    val argument: RawFunctionArg,
+    val options: Buf<RawNamedArg>,
+    val span: SourceSpan,
+  ),
+  Select(val selectorIndex: U64, val variants: Buf<RawVariant>, val span: SourceSpan),
+}
+
+impl RawExpr {
+  fun span(&this): SourceSpan = when (this) {
+    is RawExpr.StringLiteral -> this.span
+    is RawExpr.NumberLiteral -> this.span
+    is RawExpr.VarRef -> this.span
+    is RawExpr.TermRef -> this.span
+    is RawExpr.MessageRef -> this.span
+    is RawExpr.FunctionCall -> this.span
+    is RawExpr.Select -> this.span
+  }
+}
+
+data RawAttribute(val id: String, val span: SourceSpan, val patternIndex: U64)
+
+data RawMessage(
+  val id: String,
+  val span: SourceSpan,
+  val hasValue: Bool,
+  val valuePatternIndex: U64,
+  val attributes: Buf<RawAttribute>,
+  val annotations: MessageAnnotations,
+)
+
+data RawTerm(
+  val id: String,
+  val span: SourceSpan,
+  val valuePatternIndex: U64,
+  val attributes: Buf<RawAttribute>,
+)
+
+data RawResource(
+  val hasFile: Bool,
+  val file: String,
+  val messages: Buf<RawMessage>,
+  val terms: Buf<RawTerm>,
+)
+
+data RawArena(
+  val patterns: Buf<RawPattern>,
+  val expressions: Buf<RawExpr>,
+  val selectors: Buf<RawSelectSelector>,
+)
+
+data RawArenaMark(val patterns: U64, val expressions: U64, val selectors: U64)
+
+fun rawArenaNew(): RawArena =
+  RawArena(Buf<RawPattern>(), Buf<RawExpr>(), Buf<RawSelectSelector>())
+
+impl RawArena {
+  fun addPattern(&mut this, pattern: RawPattern): U64 {
+    val index = this.patterns.len
+    this.patterns.push(pattern)
+    index
+  }
+
+  fun addExpr(&mut this, expression: RawExpr): U64 {
+    val index = this.expressions.len
+    this.expressions.push(expression)
+    index
+  }
+
+  fun addSelector(&mut this, selector: RawSelectSelector): U64 {
+    val index = this.selectors.len
+    this.selectors.push(selector)
+    index
+  }
+
+  fun mark(&this): RawArenaMark =
+    RawArenaMark(this.patterns.len, this.expressions.len, this.selectors.len)
+
+  // Drops everything added after `mark`.
+  fun truncate(&mut this, mark: RawArenaMark) {
+    this.patterns.truncate(mark.patterns)
+    this.expressions.truncate(mark.expressions)
+    this.selectors.truncate(mark.selectors)
+  }
+}

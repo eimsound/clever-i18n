@@ -1,0 +1,400 @@
+package i18n.compiler
+
+// Lowering of term-call and builtin `NUMBER(...)` / `DATETIME(...)` arguments.
+
+internal fun cloneRawVariant(variant: &RawVariant): RawVariant =
+  RawVariant(cloneRawVariantKey(variant.key), variant.patternIndex, variant.isDefault, variant.span)
+
+internal fun cloneRawSelectSelector(selector: &RawSelectSelector): RawSelectSelector =
+  when (selector) {
+    is RawSelectSelector.VarRef -> RawSelectSelector.VarRef(selector.name.share(), selector.span)
+    is RawSelectSelector.StringLiteral ->
+      RawSelectSelector.StringLiteral(selector.value.share(), selector.span)
+    is RawSelectSelector.NumberLiteral ->
+      RawSelectSelector.NumberLiteral(selector.raw.share(), selector.value, selector.span)
+    is RawSelectSelector.TermAttr ->
+      RawSelectSelector.TermAttr(
+        selector.name.share(),
+        selector.attribute.share(),
+        selector.arguments.share(),
+        selector.span,
+      )
+    is RawSelectSelector.NumberCall ->
+      RawSelectSelector.NumberCall(
+        cloneRawFunctionArg(selector.argument),
+        selector.options.share(),
+        selector.span,
+      )
+  }
+
+private partial fun lowerNamedArgLiteralRef(
+  source: &SourceText,
+  hasFile: Bool,
+  file: &String,
+  ast: &AstArena,
+  diagnostics: &mut Diagnostics,
+  callLabel: &String,
+  code: DiagCode,
+  argumentName: &String,
+  inlineIndex: U64,
+  inlineExpression: &AstInlineExpr,
+  literalHelp: &String,
+): RawLiteral? = when (inlineExpression) {
+  is AstInlineExpr.StringLiteral -> {
+    val valueSpan = stringLiteralSpan(source, inlineExpression.rawStart, inlineExpression.rawEnd)
+    Some(RawLiteral.Str(inlineExpression.unescaped.share(), valueSpan))
+  }
+  is AstInlineExpr.NumberLiteral -> {
+    val valueSpan = sliceSpan(source, inlineExpression.slice)
+    val raw = inlineExpression.slice.text.share()
+    val numberOption = parseNumberLiteral(diagnostics, hasFile, file, raw, valueSpan)
+    when (numberOption) {
+      is Some -> Some(RawLiteral.Num(raw, numberOption.value, valueSpan))
+      None -> null
+    }
+  }
+  else -> {
+    val valueSpan = astInlineSpan(source, ast, inlineIndex)
+    emitDiag(
+      diagnostics,
+      hasFile,
+      file,
+      code,
+      valueSpan,
+      "argument `$argumentName` in $callLabel must be a string or number literal",
+      true,
+      literalHelp.share(),
+    )
+    null
+  }
+}
+
+private partial fun lowerNamedArgLiteral(
+  source: &SourceText,
+  hasFile: Bool,
+  file: &String,
+  ast: &AstArena,
+  diagnostics: &mut Diagnostics,
+  callLabel: &String,
+  code: DiagCode,
+  argumentName: &String,
+  inlineIndex: U64,
+  literalHelp: &String,
+): RawLiteral? = lowerNamedArgLiteralRef(
+  source,
+  hasFile,
+  file,
+  ast,
+  diagnostics,
+  callLabel,
+  code,
+  argumentName,
+  inlineIndex,
+  ast.inlines[inlineIndex],
+  literalHelp,
+)
+
+private partial fun lowerNamedLiteralArgs(
+  source: &SourceText,
+  hasFile: Bool,
+  file: &String,
+  ast: &AstArena,
+  diagnostics: &mut Diagnostics,
+  callLabel: &String,
+  code: DiagCode,
+  namedArguments: &Buf<AstNamedArg>,
+  literalHelp: &String,
+): Buf<RawNamedArg>? {
+  var hadError = false
+  var seenNames = Map<String, U64>()
+  var seenSpans = Buf<SourceSpan>()
+  var lowered = Buf<RawNamedArg>()
+
+  for (i in 0u64 until namedArguments.len) {
+    val argumentName = namedArguments[i].name.text.share()
+    val nameSpan = sliceSpan(source, namedArguments[i].name)
+    var duplicate = false
+
+    val previousOption = seenNames.get(argumentName)
+    when (previousOption) {
+      is Some -> {
+        val previousSpan = seenSpans[previousOption.value]
+        emitDiag(
+          diagnostics,
+          hasFile,
+          file,
+          code,
+          nameSpan,
+          "duplicate named argument `$argumentName` in $callLabel (previously passed at line ${previousSpan.line}:${previousSpan.column})",
+          false,
+          "",
+        )
+        hadError = true
+        duplicate = true
+      }
+      None -> {
+        seenNames.set(argumentName.share(), seenSpans.len)
+        seenSpans.push(nameSpan)
+      }
+    }
+
+    val literalOption = lowerNamedArgLiteral(
+      source,
+      hasFile,
+      file,
+      ast,
+      diagnostics,
+      callLabel,
+      code,
+      argumentName,
+      namedArguments[i].valueIndex,
+      literalHelp,
+    )
+    when (literalOption) {
+      is Some -> {
+        if (!duplicate) {
+          val literal = cloneRawLiteral(literalOption.value)
+          val argumentSpan = nameSpan.merge(literal.span())
+          lowered.push(RawNamedArg(argumentName, literal, argumentSpan))
+        }
+      }
+      None -> { hadError = true }
+    }
+  }
+
+  if (hadError) { null } else { lowered }
+}
+
+internal partial fun lowerTermCallArgs(
+  source: &SourceText,
+  hasFile: Bool,
+  file: &String,
+  ast: &AstArena,
+  diagnostics: &mut Diagnostics,
+  termName: &String,
+  hasArguments: Bool,
+  argumentsIndex: U64,
+): Buf<RawNamedArg>? {
+  if (!hasArguments) { return Buf<RawNamedArg>() }
+  val positional = ast.callArguments[argumentsIndex].positional.share()
+  val named = ast.callArguments[argumentsIndex].named.share()
+  var hadError = false
+  for (i in 0u64 until positional.len) {
+    val positionalSpan = astInlineSpan(source, ast, positional[i])
+    emitDiag(
+      diagnostics,
+      hasFile,
+      file,
+      DiagCode.E3006,
+      positionalSpan,
+      "positional argument is not allowed in term call `-$termName(...)`",
+      true,
+      "term calls only accept named literal arguments such as `case: \"accusative\"`",
+    )
+    hadError = true
+  }
+  val label = "term call `-$termName(...)`"
+  val lowered = lowerNamedLiteralArgs(
+    source,
+    hasFile,
+    file,
+    ast,
+    diagnostics,
+    label,
+    DiagCode.E3006,
+    named,
+    "pass a constant string or number literal to parameterized term calls",
+  )
+  if (hadError) { null } else { lowered }
+}
+
+data BuiltinCallParts(
+  val argument: RawFunctionArg,
+  val options: Buf<RawNamedArg>,
+  val span: SourceSpan,
+)
+
+private partial fun lowerSingleBuiltinPosArgRef(
+  source: &SourceText,
+  hasFile: Bool,
+  file: &String,
+  ast: &AstArena,
+  diagnostics: &mut Diagnostics,
+  function: BuiltinFunction,
+  inlineIndex: U64,
+  inlineExpression: &AstInlineExpr,
+): RawFunctionArg? = when (inlineExpression) {
+  is AstInlineExpr.VariableReference -> {
+    val argumentSpan = sliceSpanWithPrefix(source, inlineExpression.id, 36u8)
+    Some(RawFunctionArg.VarRef(inlineExpression.id.text.share(), argumentSpan))
+  }
+  is AstInlineExpr.NumberLiteral -> {
+    when (function) {
+      BuiltinFunction.Number -> {
+        val argumentSpan = sliceSpan(source, inlineExpression.slice)
+        val raw = inlineExpression.slice.text.share()
+        val numberOption = parseNumberLiteral(diagnostics, hasFile, file, raw, argumentSpan)
+        when (numberOption) {
+          is Some -> Some(RawFunctionArg.NumberLiteral(raw, numberOption.value, argumentSpan))
+          None -> null
+        }
+      }
+      BuiltinFunction.DateTime -> {
+        val argumentSpan = astInlineSpan(source, ast, inlineIndex)
+        emitDiag(
+          diagnostics,
+          hasFile,
+          file,
+          DiagCode.E3008,
+          argumentSpan,
+          "first argument to `DATETIME(...)` must be a variable reference (`\$date`)",
+          true,
+          "example: `DATETIME(\$date, dateStyle: \"medium\", timeStyle: \"short\")`",
+        )
+        null
+      }
+    }
+  }
+  else -> {
+    val argumentSpan = astInlineSpan(source, ast, inlineIndex)
+    when (function) {
+      BuiltinFunction.Number -> {
+        emitDiag(
+          diagnostics,
+          hasFile,
+          file,
+          DiagCode.E3008,
+          argumentSpan,
+          "first argument to `NUMBER(...)` must be a variable reference (`\$x`) or numeric literal",
+          true,
+          "example: `NUMBER(\$amount, minimumFractionDigits: 2)` or `NUMBER(42)`",
+        )
+      }
+      BuiltinFunction.DateTime -> {
+        emitDiag(
+          diagnostics,
+          hasFile,
+          file,
+          DiagCode.E3008,
+          argumentSpan,
+          "first argument to `DATETIME(...)` must be a variable reference (`\$date`)",
+          true,
+          "example: `DATETIME(\$date, dateStyle: \"medium\", timeStyle: \"short\")`",
+        )
+      }
+    }
+    null
+  }
+}
+
+private partial fun lowerSingleBuiltinPosArg(
+  source: &SourceText,
+  hasFile: Bool,
+  file: &String,
+  ast: &AstArena,
+  diagnostics: &mut Diagnostics,
+  function: BuiltinFunction,
+  inlineIndex: U64,
+): RawFunctionArg? = lowerSingleBuiltinPosArgRef(
+  source,
+  hasFile,
+  file,
+  ast,
+  diagnostics,
+  function,
+  inlineIndex,
+  ast.inlines[inlineIndex],
+)
+
+internal partial fun lowerBuiltinCallParts(
+  source: &SourceText,
+  hasFile: Bool,
+  file: &String,
+  ast: &AstArena,
+  diagnostics: &mut Diagnostics,
+  function: BuiltinFunction,
+  functionSlice: &SliceStr,
+  argumentsIndex: U64,
+): BuiltinCallParts? {
+  val functionName = functionSlice.text.share()
+  val functionSpan = sliceSpan(source, functionSlice)
+  val positional = ast.callArguments[argumentsIndex].positional.share()
+  val named = ast.callArguments[argumentsIndex].named.share()
+  var hadError = false
+  var loweredArgumentOption: RawFunctionArg? = null
+
+  if (positional.len == 0u64) {
+    val expected = when (function) {
+      BuiltinFunction.Number -> "a variable `\$x` or numeric literal"
+      BuiltinFunction.DateTime -> "a variable `\$date`"
+    }
+    emitDiag(
+      diagnostics,
+      hasFile,
+      file,
+      DiagCode.E3008,
+      functionSpan,
+      "built-in function `$functionName(...)` requires exactly 1 positional argument, found 0",
+      true,
+      "pass $expected as the first argument to `$functionName(...)`",
+    )
+    hadError = true
+  } else if (positional.len == 1u64) {
+    val argumentOption = lowerSingleBuiltinPosArg(
+      source,
+      hasFile,
+      file,
+      ast,
+      diagnostics,
+      function,
+      positional[0u64],
+    )
+    when (argumentOption) {
+      is Some -> { loweredArgumentOption = Some(cloneRawFunctionArg(argumentOption.value)) }
+      None -> { hadError = true }
+    }
+  } else {
+    val extraSpan = astInlineSpan(source, ast, positional[1u64])
+    val count = positional.len
+    emitDiag(
+      diagnostics,
+      hasFile,
+      file,
+      DiagCode.E3008,
+      extraSpan,
+      "built-in function `$functionName(...)` expects exactly 1 positional argument, found $count",
+      true,
+      "pass formatting options as named arguments such as `minimumFractionDigits: 2`",
+    )
+    hadError = true
+  }
+
+  val label = "built-in function `$functionName(...)`"
+  val loweredOptions = lowerNamedLiteralArgs(
+    source,
+    hasFile,
+    file,
+    ast,
+    diagnostics,
+    label,
+    DiagCode.E3008,
+    named,
+    "pass constant string or number literals as named formatting options",
+  )
+
+  if (hadError) { return null }
+  val argumentSnapshot = loweredArgumentOption
+  val argument = when (argumentSnapshot) {
+    is Some -> cloneRawFunctionArg(argumentSnapshot.value)
+    None -> return null
+  }
+  val options = when (loweredOptions) {
+    is Some -> loweredOptions.value.share()
+    None -> return null
+  }
+  var span = functionSpan.merge(argument.span())
+  for (i in 0u64 until options.len) {
+    span = span.merge(options[i].span)
+  }
+  Some(BuiltinCallParts(argument, options, span))
+}

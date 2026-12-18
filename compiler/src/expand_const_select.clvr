@@ -1,0 +1,166 @@
+package i18n.compiler
+
+import i18n.*
+
+// Exact numeric comparison and compile-time variant selection.
+
+private data NormDecFrac(val trimmedDigits: U64, val trimmedScale: U8)
+
+private fun normalizeDecimalFrac(fractionalDigits: U64, scale: U8): NormDecFrac {
+  if (fractionalDigits == 0u64 || scale == 0u8) { return NormDecFrac(0u64, 0u8) }
+  var trimmedDigits = fractionalDigits
+  var trimmedScale = scale
+  while (trimmedScale > 0u8 && trimmedDigits % 10u64 == 0u64) decreases (trimmedScale) {
+    trimmedDigits = trimmedDigits / 10u64
+    trimmedScale = trimmedScale - 1u8
+  }
+  NormDecFrac(trimmedDigits, trimmedScale)
+}
+
+private fun numbersMathEqual(left: NumberValue, right: NumberValue): Bool = when (left) {
+  is NumberValue.Int -> when (right) {
+    is NumberValue.Int -> left.value == right.value
+    is NumberValue.Decimal -> {
+      if (right.fractionalDigits != 0u64) {
+        false
+      } else if (right.integerPart == 0u64) {
+        left.value == 0i64
+      } else if (right.negative) {
+        left.value < 0i64 && uabs(left.value) == right.integerPart
+      } else {
+        left.value >= 0i64 && left.value.truncU64() == right.integerPart
+      }
+    }
+  }
+  is NumberValue.Decimal -> when (right) {
+    is NumberValue.Int -> {
+      if (left.fractionalDigits != 0u64) {
+        false
+      } else if (left.integerPart == 0u64) {
+        right.value == 0i64
+      } else if (left.negative) {
+        right.value < 0i64 && uabs(right.value) == left.integerPart
+      } else {
+        right.value >= 0i64 && right.value.truncU64() == left.integerPart
+      }
+    }
+    is NumberValue.Decimal -> {
+      val normalizedLeft = normalizeDecimalFrac(left.fractionalDigits, left.scale)
+      val normalizedRight = normalizeDecimalFrac(right.fractionalDigits, right.scale)
+      if (
+        left.integerPart == 0u64 &&
+          normalizedLeft.trimmedDigits == 0u64 &&
+          right.integerPart == 0u64 &&
+          normalizedRight.trimmedDigits == 0u64
+      ) {
+        true
+      } else {
+        left.negative == right.negative &&
+          left.integerPart == right.integerPart &&
+          normalizedLeft.trimmedScale == normalizedRight.trimmedScale &&
+          normalizedLeft.trimmedDigits == normalizedRight.trimmedDigits
+      }
+    }
+  }
+}
+
+private fun pluralOperandsWithOpts(
+  value: NumberValue,
+  options: &NumberFormatOptions
+): PluralOperands {
+  val decimal = when (value) {
+    is NumberValue.Int -> decimalFromI64(value.value)
+    is NumberValue.Decimal ->
+      decimalValue(value.negative, value.integerPart, value.fractionalDigits, value.scale)
+  }
+  decimal.toPluralOperandsWithOptions(options)
+}
+
+internal fun selectDefaultVariantIdx(variants: &Buf<RawVariant>): U64? {
+  for (i in 0u64 until variants.len) {
+    if (variants[i].isDefault) { return Some(i) }
+  }
+  null
+}
+
+internal fun selectVariantForStringIdx(variants: &Buf<RawVariant>, selector: &String): U64? {
+  for (i in 0u64 until variants.len) {
+    val key = cloneRawVariantKey(variants[i].key)
+    when (key) {
+      is RawVariantKey.Identifier -> {
+        if (key.name == selector) { return Some(i) }
+      }
+      is RawVariantKey.Number -> {}
+    }
+  }
+  selectDefaultVariantIdx(variants)
+}
+
+internal fun selectVariantForNumberIdx(
+  variants: &Buf<RawVariant>,
+  selector: NumberValue,
+  language: &String,
+  pluralKind: PluralKind,
+): U64? {
+  for (i in 0u64 until variants.len) {
+    val key = cloneRawVariantKey(variants[i].key)
+    when (key) {
+      is RawVariantKey.Number -> {
+        if (numbersMathEqual(selector, key.value)) { return Some(i) }
+      }
+      is RawVariantKey.Identifier -> {}
+    }
+  }
+  val operands = pluralOperandsFromNumber(selector)
+  val categoryKeyword = pluralCategoryKeyword(evalPluralOperands(language, pluralKind, operands))
+  for (i in 0u64 until variants.len) {
+    val key = cloneRawVariantKey(variants[i].key)
+    when (key) {
+      is RawVariantKey.Identifier -> {
+        if (key.name == categoryKeyword) { return Some(i) }
+      }
+      is RawVariantKey.Number -> {}
+    }
+  }
+  selectDefaultVariantIdx(variants)
+}
+
+internal fun selectVariantForNumberOptsIdx(
+  variants: &Buf<RawVariant>,
+  selector: NumberValue,
+  options: &NumberFormatOptions,
+  language: &String,
+  pluralKind: PluralKind,
+): U64? {
+  for (i in 0u64 until variants.len) {
+    val key = cloneRawVariantKey(variants[i].key)
+    when (key) {
+      is RawVariantKey.Number -> {
+        if (numbersMathEqual(selector, key.value)) { return Some(i) }
+      }
+      is RawVariantKey.Identifier -> {}
+    }
+  }
+  val operands = pluralOperandsWithOpts(selector, options)
+  val categoryKeyword = pluralCategoryKeyword(evalPluralOperands(language, pluralKind, operands))
+  for (i in 0u64 until variants.len) {
+    val key = cloneRawVariantKey(variants[i].key)
+    when (key) {
+      is RawVariantKey.Identifier -> {
+        if (key.name == categoryKeyword) { return Some(i) }
+      }
+      is RawVariantKey.Number -> {}
+    }
+  }
+  selectDefaultVariantIdx(variants)
+}
+
+internal fun selectVariantForLiteralIdx(
+  variants: &Buf<RawVariant>,
+  literal: &RawLiteral,
+  language: &String,
+  pluralKind: PluralKind,
+): U64? = when (literal) {
+  is RawLiteral.Str -> selectVariantForStringIdx(variants, literal.value)
+  is RawLiteral.Num -> selectVariantForNumberIdx(variants, literal.value, language, pluralKind)
+}

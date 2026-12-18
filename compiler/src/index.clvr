@@ -1,0 +1,300 @@
+package i18n.compiler
+
+// Pure Buf-backed O(1) open-addressing String -> U64 index.
+// Avoids embedding Map/Set directly inside `data` records while keeping
+// O(1) average lookup/insert and deterministic insertion order.
+data StrU64Index(
+  val keys: Buf<String>,
+  val values: Buf<U64>,
+  val buckets: Buf<U64>, // 0 = empty, k+1 = index k in keys/values
+)
+
+fun strIndexNew(): StrU64Index = StrU64Index(Buf<String>(), Buf<U64>(), Buf<U64>())
+
+fun strIndexShare(index: &StrU64Index): StrU64Index = StrU64Index(
+  index.keys.share(),
+  index.values.share(),
+  index.buckets.share(),
+)
+
+private fun fnv1aHash(text: &String): U64 {
+  val bytes = text.utf8
+  var hash = 14695981039346656037u64
+  for (i in 0u64 until bytes.len) {
+    hash = (hash ^ bytes[i].toU64()) *% 1099511628211u64
+  }
+  hash
+}
+
+fun strIndexGet(index: &StrU64Index, key: &String): U64? {
+  val capacity = index.buckets.len
+  if (capacity == 0u64) { return null }
+  val mask = capacity - 1u64
+  var slot = fnv1aHash(key) & mask
+  var step = 0u64
+  while (step < capacity) decreases (capacity - step) {
+    val entry = index.buckets[slot]
+    if (entry == 0u64) { return null }
+    val position = entry - 1u64
+    if (index.keys[position] == key) { return Some(index.values[position]) }
+    slot = (slot + 1u64) & mask
+    step = step + 1u64
+  }
+  null
+}
+
+fun strIndexContains(index: &StrU64Index, key: &String): Bool = strIndexGet(index, key) != null
+
+private fun strIndexRehash(index: &mut StrU64Index, newCapacity: U64) {
+  var buckets = Buf<U64>.withCapacity(newCapacity)
+  for (i in 0u64 until newCapacity) {
+    buckets.push(0u64)
+  }
+  val mask = newCapacity - 1u64
+  for (position in 0u64 until index.keys.len) {
+    var slot = fnv1aHash(index.keys[position]) & mask
+    var step = 0u64
+    while (step < newCapacity) decreases (newCapacity - step) {
+      if (buckets[slot] == 0u64) {
+        buckets[slot] = position + 1u64
+        break
+      }
+      slot = (slot + 1u64) & mask
+      step = step + 1u64
+    }
+  }
+  index.buckets = buckets
+}
+
+fun strIndexInsert(index: &mut StrU64Index, key: String, value: U64) {
+  val capacity = index.buckets.len
+  if (capacity == 0u64) {
+    strIndexRehash(index, 16u64)
+  } else if ((index.keys.len + 1u64) * 2u64 > capacity) {
+    strIndexRehash(index, capacity * 2u64)
+  }
+  val mask = index.buckets.len - 1u64
+  var slot = fnv1aHash(key) & mask
+  var step = 0u64
+  val limit = index.buckets.len
+  while (step < limit) decreases (limit - step) {
+    val entry = index.buckets[slot]
+    if (entry == 0u64) {
+      val position = index.keys.len
+      index.keys.push(key)
+      index.values.push(value)
+      index.buckets[slot] = position + 1u64
+      return
+    }
+    val position = entry - 1u64
+    if (index.keys[position] == key) {
+      index.values[position] = value
+      return
+    }
+    slot = (slot + 1u64) & mask
+    step = step + 1u64
+  }
+}
+
+fun strIndexInsertSet(index: &mut StrU64Index, key: String) {
+  strIndexInsert(index, key, 0u64)
+}
+
+// Returns positions `0 .. index.keys.len - 1` sorted lexicographically by key.
+fun strIndexSortedPositions(index: &StrU64Index): Buf<U64> {
+  var sorted = Map<String, U64>()
+  for (i in 0u64 until index.keys.len) {
+    sorted.set(index.keys[i].share(), i)
+  }
+  var order = Buf<U64>.withCapacity(index.keys.len)
+  for ((_, position) in sorted) {
+    order.push(position)
+  }
+  order
+}
+
+// Half-open index range of one of an arena's shared lists.
+data ArenaRange(val start: U64, val end: U64)
+
+// Buf-backed open-addressing index from a 64-bit hash to a byte range, used to find long text the
+// inlined arena already holds. Entries are never removed, only marked dead.
+data HashRangeIndex(
+  val hashes: Buf<U64>,
+  val starts: Buf<U64>,
+  val ends: Buf<U64>,
+  val alive: Buf<Bool>,
+  val buckets: Buf<U64>, // 0 = empty, k+1 = index k in hashes/starts/ends/alive
+)
+
+fun hashRangeIndexNew(): HashRangeIndex =
+  HashRangeIndex(Buf<U64>(), Buf<U64>(), Buf<U64>(), Buf<Bool>(), Buf<U64>())
+
+// Position of `hash` in the entry lists.
+private fun hashRangePos(index: &HashRangeIndex, hash: U64): U64? {
+  val capacity = index.buckets.len
+  if (capacity == 0u64) { return null }
+  val mask = capacity - 1u64
+  var slot = hash & mask
+  var step = 0u64
+  while (step < capacity) decreases (capacity - step) {
+    val entry = index.buckets[slot]
+    if (entry == 0u64) { return null }
+    if (index.hashes[entry - 1u64] == hash) { return Some(entry - 1u64) }
+    slot = (slot + 1u64) & mask
+    step = step + 1u64
+  }
+  null
+}
+
+// The live range stored for `hash`.
+fun hashRangeGet(index: &HashRangeIndex, hash: U64): ArenaRange? {
+  val position = hashRangePos(index, hash) ?: return null
+  if (!index.alive[position]) { return null }
+  Some(ArenaRange(index.starts[position], index.ends[position]))
+}
+
+private fun hashRangeRehash(index: &mut HashRangeIndex, newCapacity: U64) {
+  var buckets = Buf<U64>.withCapacity(newCapacity)
+  for (i in 0u64 until newCapacity) {
+    buckets.push(0u64)
+  }
+  val mask = newCapacity - 1u64
+  for (position in 0u64 until index.hashes.len) {
+    var slot = index.hashes[position] & mask
+    var step = 0u64
+    while (step < newCapacity) decreases (newCapacity - step) {
+      if (buckets[slot] == 0u64) {
+        buckets[slot] = position + 1u64
+        break
+      }
+      slot = (slot + 1u64) & mask
+      step = step + 1u64
+    }
+  }
+  index.buckets = buckets
+}
+
+// Stores `range` for `hash`, replacing what was stored for it.
+fun hashRangeSet(index: &mut HashRangeIndex, hash: U64, range: ArenaRange) {
+  val existing = hashRangePos(index, hash)
+  when (existing) {
+    is Some -> {
+      index.starts[existing.value] = range.start
+      index.ends[existing.value] = range.end
+      index.alive[existing.value] = true
+      return
+    }
+    None -> {}
+  }
+  val capacity = index.buckets.len
+  if (capacity == 0u64) {
+    hashRangeRehash(index, 16u64)
+  } else if ((index.hashes.len + 1u64) * 2u64 > capacity) {
+    hashRangeRehash(index, capacity * 2u64)
+  }
+  val mask = index.buckets.len - 1u64
+  var slot = hash & mask
+  var step = 0u64
+  val limit = index.buckets.len
+  while (step < limit) decreases (limit - step) {
+    if (index.buckets[slot] == 0u64) {
+      index.buckets[slot] = index.hashes.len + 1u64
+      index.hashes.push(hash)
+      index.starts.push(range.start)
+      index.ends.push(range.end)
+      index.alive.push(true)
+      return
+    }
+    slot = (slot + 1u64) & mask
+    step = step + 1u64
+  }
+}
+
+// Forgets the range stored for `hash` if it is `range`.
+fun hashRangeForget(index: &mut HashRangeIndex, hash: U64, range: ArenaRange) {
+  val position = hashRangePos(index, hash) ?: return
+  if (index.alive[position] && index.starts[position] == range.start && index.ends[position] == range.end) {
+    index.alive[position] = false
+  }
+}
+
+// Pure Buf-backed U64 set for small-to-medium DAG traversal visited sets.
+// Stores values linearly while `items.len <= 8` (zero hash table allocation for the common case),
+// and promotes to a power-of-2 open-addressed table once larger.
+data U64Set(val items: Buf<U64>, val buckets: Buf<U64>)
+
+internal fun u64SetNew(): U64Set = U64Set(Buf<U64>(), Buf<U64>())
+
+private fun u64Hash(value: U64): U64 {
+  val mixed = (value ^ (value >> 30u64)) *% 0xbf58476d1ce4e5b9u64
+  mixed ^ (mixed >> 27u64)
+}
+
+internal fun u64SetContains(set: &U64Set, value: U64): Bool {
+  val capacity = set.buckets.len
+  if (capacity == 0u64) {
+    for (i in 0u64 until set.items.len) {
+      if (set.items[i] == value) { return true }
+    }
+    return false
+  }
+  val mask = capacity - 1u64
+  var slot = u64Hash(value) & mask
+  var step = 0u64
+  while (step < capacity) decreases (capacity - step) {
+    val entry = set.buckets[slot]
+    if (entry == 0u64) { return false }
+    if (set.items[entry - 1u64] == value) { return true }
+    slot = (slot + 1u64) & mask
+    step = step + 1u64
+  }
+  false
+}
+
+private fun u64SetRehash(set: &mut U64Set, newCapacity: U64) {
+  var buckets = Buf<U64>.withCapacity(newCapacity)
+  buckets.resize(newCapacity, 0u64)
+  val mask = newCapacity - 1u64
+  for (position in 0u64 until set.items.len) {
+    var slot = u64Hash(set.items[position]) & mask
+    var step = 0u64
+    while (step < newCapacity) decreases (newCapacity - step) {
+      if (buckets[slot] == 0u64) {
+        buckets[slot] = position + 1u64
+        break
+      }
+      slot = (slot + 1u64) & mask
+      step = step + 1u64
+    }
+  }
+  set.buckets = buckets
+}
+
+// Adds `value` to `set`; returns `true` if `value` was newly inserted, `false` if already present.
+internal fun u64SetAdd(set: &mut U64Set, value: U64): Bool {
+  if (u64SetContains(set, value)) { return false }
+  val capacity = set.buckets.len
+  if (capacity == 0u64) {
+    if (set.items.len < 8u64) {
+      set.items.push(value)
+      return true
+    }
+    u64SetRehash(set, 32u64)
+  } else if ((set.items.len + 1u64) * 2u64 > capacity) {
+    u64SetRehash(set, capacity * 2u64)
+  }
+  val limit = set.buckets.len
+  val mask = limit - 1u64
+  var slot = u64Hash(value) & mask
+  var step = 0u64
+  while (step < limit) decreases (limit - step) {
+    if (set.buckets[slot] == 0u64) {
+      set.buckets[slot] = set.items.len + 1u64
+      set.items.push(value)
+      return true
+    }
+    slot = (slot + 1u64) & mask
+    step = step + 1u64
+  }
+  true
+}

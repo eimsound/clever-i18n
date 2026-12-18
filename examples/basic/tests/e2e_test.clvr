@@ -1,0 +1,856 @@
+import i18n.*
+import demo.basic.*
+
+fun join2(first: &String, second: &String): String = buildString {
+  add(first)
+  add(second)
+}
+
+fun join3(first: &String, second: &String, third: &String): String = buildString {
+  add(first)
+  add(second)
+  add(third)
+}
+
+fun assertEqStr(output: &mut Out, actual: &String, expected: &String, label: &Bytes): Bool {
+  if (actual != expected) {
+    output.println(label)
+    output.println(actual.utf8)
+    output.println(expected.utf8)
+    return false
+  }
+  true
+}
+
+fun assertBool(output: &mut Out, condition: Bool, label: &Bytes): Bool {
+  if (!condition) {
+    output.println(label)
+    return false
+  }
+  true
+}
+
+fun testLocaleMetaAndResolution(output: &mut Out): Bool {
+  if (!assertEqStr(output, AppLocale.En.toTag(), "en", b"FAIL en.toTag")) { return false }
+  if (!assertEqStr(output, AppLocale.ZhHans.toTag(), "zh-Hans", b"FAIL zhHans.toTag")) {
+    return false
+  }
+  if (!assertEqStr(output, AppLocale.ZhHantTw.toTag(), "zh-Hant-TW", b"FAIL zhTw.toTag")) {
+    return false
+  }
+  if (!assertEqStr(output, AppLocale.Ar.toTag(), "ar", b"FAIL ar.toTag")) { return false }
+  if (!assertEqStr(output, AppLocale.Ru.toTag(), "ru", b"FAIL ru.toTag")) { return false }
+  if (!assertEqStr(output, AppLocale.Pl.toTag(), "pl", b"FAIL pl.toTag")) { return false }
+
+  if (!assertBool(output, AppLocale.En.direction() == TextDirection.Ltr, b"FAIL en dir")) {
+    return false
+  }
+  if (!assertBool(output, AppLocale.ZhHans.direction() == TextDirection.Ltr, b"FAIL zhHans dir")) {
+    return false
+  }
+  if (!assertBool(output, AppLocale.ZhHantTw.direction() == TextDirection.Ltr, b"FAIL zhTw dir")) {
+    return false
+  }
+  if (!assertBool(output, AppLocale.Ar.direction() == TextDirection.Rtl, b"FAIL ar dir")) {
+    return false
+  }
+  if (!assertBool(output, AppLocale.Ru.direction() == TextDirection.Ltr, b"FAIL ru dir")) {
+    return false
+  }
+  if (!assertBool(output, AppLocale.Pl.direction() == TextDirection.Ltr, b"FAIL pl dir")) {
+    return false
+  }
+
+  if (
+    !assertBool(
+      output,
+      resolveAppLocale(Locale("zh", "Hant", "TW", "")) == AppLocale.ZhHantTw,
+      b"FAIL resolve zh-Hant-TW"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertBool(
+      output,
+      resolveAppLocale(Locale("zh", "Hans", "CN", "")) == AppLocale.ZhHans,
+      b"FAIL resolve zh-Hans-CN -> zh-Hans"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertBool(
+      output,
+      resolveAppLocale(Locale("en", "", "GB", "")) == AppLocale.En,
+      b"FAIL resolve en-GB -> en"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertBool(
+      output,
+      resolveAppLocale(Locale("ar", "", "EG", "")) == AppLocale.Ar,
+      b"FAIL resolve ar-EG -> ar"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertBool(
+      output,
+      resolveAppLocale(Locale("ru", "", "RU", "")) == AppLocale.Ru,
+      b"FAIL resolve ru-RU -> ru"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertBool(
+      output,
+      resolveAppLocale(Locale("pl", "", "PL", "")) == AppLocale.Pl,
+      b"FAIL resolve pl-PL -> pl"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertBool(
+      output,
+      resolveAppLocale(Locale("fr", "", "FR", "")) == AppLocale.En,
+      b"FAIL resolve fr-FR -> default en"
+    )
+  ) {
+    return false
+  }
+
+  if (!assertBool(
+    output,
+    parseAppLocale("zh_hant_tw") == AppLocale.ZhHantTw,
+    b"FAIL parse zh_hant_tw"
+  )) {
+    return false
+  }
+  if (!assertBool(
+    output,
+    parseAppLocale("ZH-HANS-SG") == AppLocale.ZhHans,
+    b"FAIL parse ZH-HANS-SG"
+  )) {
+    return false
+  }
+  if (!assertBool(output, parseAppLocale("ar-SA") == AppLocale.Ar, b"FAIL parse ar-SA")) {
+    return false
+  }
+  if (!assertBool(output, parseAppLocale("ru_RU") == AppLocale.Ru, b"FAIL parse ru_RU")) {
+    return false
+  }
+  if (!assertBool(output, parseAppLocale("pl-PL") == AppLocale.Pl, b"FAIL parse pl-PL")) {
+    return false
+  }
+  if (!assertBool(output, parseAppLocale("not!valid") == AppLocale.En, b"FAIL parse invalid")) {
+    return false
+  }
+
+  true
+}
+
+fun testStaticAttributesAndBidi(output: &mut Out): Bool {
+  val english = AppLocale.En
+  val simplifiedChinese = AppLocale.ZhHans
+  val traditionalChinese = AppLocale.ZhHantTw
+  val arabic = AppLocale.Ar
+  val russian = AppLocale.Ru
+  val polish = AppLocale.Pl
+
+  // Static tagline with compile-time `-brand` term expansion
+  if (
+    !assertEqStr(
+      output,
+      english.appTagline(),
+      "CleverLang — Verified Systems Language",
+      b"FAIL en tagline"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      simplifiedChinese.appTagline(),
+      "CleverLang — 可验证的系统编程语言",
+      b"FAIL zhHans tagline"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      traditionalChinese.appTagline(),
+      "CleverLang — 可驗證的系統程式語言",
+      b"FAIL zhTw tagline"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      arabic.appTagline(),
+      "كليفر لانغ — لغة أنظمة قابلة للتحقق",
+      b"FAIL ar tagline"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      russian.appTagline(),
+      "CleverLang — верифицируемый системный язык",
+      b"FAIL ru tagline"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      polish.appTagline(),
+      "CleverLang — weryfikowalny język systemowy",
+      b"FAIL pl tagline"
+    )
+  ) {
+    return false
+  }
+
+  // Attributes + static fallback chain (`zh-Hant-TW -> zh-Hans -> en`)
+  if (!assertEqStr(output, english.loginBtnLabel(), "Sign in", b"FAIL en label")) { return false }
+  if (!assertEqStr(
+    output,
+    english.loginBtnPlaceholder(),
+    "Enter your email",
+    b"FAIL en placeholder"
+  )) {
+    return false
+  }
+  if (!assertEqStr(
+    output,
+    english.loginBtnTooltip(),
+    "Sign in to your account",
+    b"FAIL en tooltip"
+  )) {
+    return false
+  }
+  if (!assertEqStr(output, simplifiedChinese.loginBtnTooltip(), "登录您的账号", b"FAIL zhHans tooltip")) {
+    return false
+  }
+  if (!assertEqStr(output, traditionalChinese.loginBtnLabel(), "登入", b"FAIL zhTw label")) {
+    return false
+  }
+  if (!assertEqStr(
+    output,
+    traditionalChinese.loginBtnPlaceholder(),
+    "請輸入電子郵件",
+    b"FAIL zhTw placeholder"
+  )) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      traditionalChinese.loginBtnTooltip(),
+      "登录您的账号",
+      b"FAIL zhTw tooltip fallback -> zh-Hans"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      traditionalChinese.supportContact(),
+      "Support: support@cleverlang.org",
+      b"FAIL zhTw supportContact fallback -> en"
+    )
+  ) {
+    return false
+  }
+  if (!assertEqStr(output, arabic.loginBtnLabel(), "تسجيل الدخول", b"FAIL ar label")) {
+    return false
+  }
+  if (!assertEqStr(output, russian.loginBtnLabel(), "Войти", b"FAIL ru label")) { return false }
+  if (!assertEqStr(output, polish.loginBtnLabel(), "Zaloguj się", b"FAIL pl label")) {
+    return false
+  }
+
+  // Compound interpolation with exact FSI (U+2068) / PDI (U+2069) isolation bytes
+  val isolatedAlice = isolate("Alice")
+  val englishWelcome = english.welcome("Alice")
+  if (
+    !assertEqStr(
+      output,
+      englishWelcome,
+      join3("Welcome to CleverLang, ", isolatedAlice, "!"),
+      b"FAIL en welcome"
+    )
+  ) {
+    return false
+  }
+  val englishBytes = englishWelcome.utf8
+  if (
+    !assertBool(
+      output,
+      englishBytes.len == 35u64 &&
+        englishBytes[23u64] == 0xE2u8 &&
+        englishBytes[24u64] == 0x81u8 &&
+        englishBytes[25u64] == 0xA8u8 &&
+        englishBytes[26u64] == 65u8 &&
+        englishBytes[30u64] == 101u8 &&
+        englishBytes[31u64] == 0xE2u8 &&
+        englishBytes[32u64] == 0x81u8 &&
+        englishBytes[33u64] == 0xA9u8 &&
+        englishBytes[34u64] == 33u8,
+      b"FAIL en welcome FSI/PDI bytes"
+    )
+  ) {
+    return false
+  }
+
+  val arabicPrefix = "مرحباً بك في كليفر لانغ، "
+  val arabicWelcome = arabic.welcome("Alice")
+  if (!assertEqStr(
+    output,
+    arabicWelcome,
+    join3(arabicPrefix, isolatedAlice, "!"),
+    b"FAIL ar welcome"
+  )) {
+    return false
+  }
+  val arabicPrefixLength = arabicPrefix.utf8.len
+  val arabicBytes = arabicWelcome.utf8
+  if (
+    !assertBool(
+      output,
+      arabicBytes.len == arabicPrefixLength + 12u64 &&
+        arabicBytes[arabicPrefixLength] == 0xE2u8 &&
+        arabicBytes[arabicPrefixLength + 1u64] == 0x81u8 &&
+        arabicBytes[arabicPrefixLength + 2u64] == 0xA8u8 &&
+        arabicBytes[arabicPrefixLength + 8u64] == 0xE2u8 &&
+        arabicBytes[arabicPrefixLength + 9u64] == 0x81u8 &&
+        arabicBytes[arabicPrefixLength + 10u64] == 0xA9u8,
+      b"FAIL ar welcome FSI/PDI bytes"
+    )
+  ) {
+    return false
+  }
+
+  if (
+    !assertEqStr(
+      output,
+      simplifiedChinese.welcome("Alice"),
+      join3("欢迎使用 CleverLang，", isolatedAlice, "！"),
+      b"FAIL zhHans welcome"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      traditionalChinese.welcome("Alice"),
+      join3("歡迎使用 CleverLang，", isolatedAlice, "！"),
+      b"FAIL zhTw welcome"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      russian.welcome("Alice"),
+      join3("Добро пожаловать в CleverLang, ", isolatedAlice, "!"),
+      b"FAIL ru welcome"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      polish.welcome("Alice"),
+      join3("Witaj w CleverLang, ", isolatedAlice, "!"),
+      b"FAIL pl welcome"
+    )
+  ) {
+    return false
+  }
+
+  true
+}
+
+fun testCardinalPlurals(output: &mut Out): Bool {
+  val english = AppLocale.En
+  val simplifiedChinese = AppLocale.ZhHans
+  val traditionalChinese = AppLocale.ZhHantTw
+  val arabic = AppLocale.Ar
+  val russian = AppLocale.Ru
+  val polish = AppLocale.Pl
+
+  // English: [0] exact, [one], *[other]
+  if (!assertEqStr(output, english.itemsCount(0i64), "No items", b"FAIL en items 0")) {
+    return false
+  }
+  if (!assertEqStr(output, english.itemsCount(1i64), "One item", b"FAIL en items 1")) {
+    return false
+  }
+  if (!assertEqStr(
+    output,
+    english.itemsCount(2i64),
+    join2(isolate("2"), " items"),
+    b"FAIL en items 2"
+  )) {
+    return false
+  }
+  if (!assertEqStr(
+    output,
+    english.itemsCount(5i64),
+    join2(isolate("5"), " items"),
+    b"FAIL en items 5"
+  )) {
+    return false
+  }
+
+  // Chinese (Simplified & Traditional)
+  if (!assertEqStr(output, simplifiedChinese.itemsCount(0i64), "没有项目", b"FAIL zhHans items 0")) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      simplifiedChinese.itemsCount(3i64),
+      join2(isolate("3"), " 个项目"),
+      b"FAIL zhHans items 3"
+    )
+  ) {
+    return false
+  }
+  if (!assertEqStr(output, traditionalChinese.itemsCount(0i64), "沒有項目", b"FAIL zhTw items 0")) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      traditionalChinese.itemsCount(3i64),
+      join2(isolate("3"), " 個項目"),
+      b"FAIL zhTw items 3"
+    )
+  ) {
+    return false
+  }
+
+  // Arabic: full 6-way CLDR cardinal (0 zero, 1 one, 2 two, 3..10 few, 11..99 many, 100 other)
+  if (!assertEqStr(output, arabic.itemsCount(0i64), "لا توجد عناصر", b"FAIL ar items 0")) {
+    return false
+  }
+  if (!assertEqStr(output, arabic.itemsCount(1i64), "عنصر واحد", b"FAIL ar items 1")) {
+    return false
+  }
+  if (!assertEqStr(output, arabic.itemsCount(2i64), "عنصران", b"FAIL ar items 2")) { return false }
+  if (!assertEqStr(
+    output,
+    arabic.itemsCount(3i64),
+    join2(isolate("3"), " عناصر"),
+    b"FAIL ar items 3"
+  )) {
+    return false
+  }
+  if (!assertEqStr(
+    output,
+    arabic.itemsCount(10i64),
+    join2(isolate("10"), " عناصر"),
+    b"FAIL ar items 10"
+  )) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      arabic.itemsCount(11i64),
+      join2(isolate("11"), " عنصراً"),
+      b"FAIL ar items 11"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      arabic.itemsCount(99i64),
+      join2(isolate("99"), " عنصراً"),
+      b"FAIL ar items 99"
+    )
+  ) {
+    return false
+  }
+  if (!assertEqStr(
+    output,
+    arabic.itemsCount(100i64),
+    join2(isolate("100"), " عنصر"),
+    b"FAIL ar items 100"
+  )) {
+    return false
+  }
+
+  // Russian: 0 exact, 1/21 one, 2/22 few, 5/11/25 many
+  if (!assertEqStr(output, russian.itemsCount(0i64), "Нет элементов", b"FAIL ru items 0")) {
+    return false
+  }
+  if (!assertEqStr(
+    output,
+    russian.itemsCount(1i64),
+    join2(isolate("1"), " элемент"),
+    b"FAIL ru items 1"
+  )) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      russian.itemsCount(2i64),
+      join2(isolate("2"), " элемента"),
+      b"FAIL ru items 2"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      russian.itemsCount(5i64),
+      join2(isolate("5"), " элементов"),
+      b"FAIL ru items 5"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      russian.itemsCount(11i64),
+      join2(isolate("11"), " элементов"),
+      b"FAIL ru items 11"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      russian.itemsCount(21i64),
+      join2(isolate("21"), " элемент"),
+      b"FAIL ru items 21"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      russian.itemsCount(22i64),
+      join2(isolate("22"), " элемента"),
+      b"FAIL ru items 22"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      russian.itemsCount(25i64),
+      join2(isolate("25"), " элементов"),
+      b"FAIL ru items 25"
+    )
+  ) {
+    return false
+  }
+
+  // Polish: 0 exact, 1 one, 2/22 few, 5/12/21 many (21 is Many in Polish, unlike Russian One)
+  if (!assertEqStr(output, polish.itemsCount(0i64), "Brak elementów", b"FAIL pl items 0")) {
+    return false
+  }
+  if (!assertEqStr(
+    output,
+    polish.itemsCount(1i64),
+    join2(isolate("1"), " element"),
+    b"FAIL pl items 1"
+  )) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      polish.itemsCount(2i64),
+      join2(isolate("2"), " elementy"),
+      b"FAIL pl items 2"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      polish.itemsCount(5i64),
+      join2(isolate("5"), " elementów"),
+      b"FAIL pl items 5"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      polish.itemsCount(12i64),
+      join2(isolate("12"), " elementów"),
+      b"FAIL pl items 12"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      polish.itemsCount(21i64),
+      join2(isolate("21"), " elementów"),
+      b"FAIL pl items 21"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      polish.itemsCount(22i64),
+      join2(isolate("22"), " elementy"),
+      b"FAIL pl items 22"
+    )
+  ) {
+    return false
+  }
+
+  true
+}
+
+fun testOrdinalPluralsAndEnums(output: &mut Out): Bool {
+  val english = AppLocale.En
+  val simplifiedChinese = AppLocale.ZhHans
+  val traditionalChinese = AppLocale.ZhHantTw
+  val arabic = AppLocale.Ar
+  val russian = AppLocale.Ru
+  val polish = AppLocale.Pl
+
+  // English ordinal boundaries: 1, 2, 3, 4, 11, 12, 13, 21, 22, 23
+  if (!assertEqStr(
+    output,
+    english.placeRank(1i64),
+    join2(isolate("1"), "st place"),
+    b"FAIL en rank 1"
+  )) {
+    return false
+  }
+  if (!assertEqStr(
+    output,
+    english.placeRank(2i64),
+    join2(isolate("2"), "nd place"),
+    b"FAIL en rank 2"
+  )) {
+    return false
+  }
+  if (!assertEqStr(
+    output,
+    english.placeRank(3i64),
+    join2(isolate("3"), "rd place"),
+    b"FAIL en rank 3"
+  )) {
+    return false
+  }
+  if (!assertEqStr(
+    output,
+    english.placeRank(4i64),
+    join2(isolate("4"), "th place"),
+    b"FAIL en rank 4"
+  )) {
+    return false
+  }
+  if (!assertEqStr(
+    output,
+    english.placeRank(11i64),
+    join2(isolate("11"), "th place"),
+    b"FAIL en rank 11"
+  )) {
+    return false
+  }
+  if (!assertEqStr(
+    output,
+    english.placeRank(12i64),
+    join2(isolate("12"), "th place"),
+    b"FAIL en rank 12"
+  )) {
+    return false
+  }
+  if (!assertEqStr(
+    output,
+    english.placeRank(13i64),
+    join2(isolate("13"), "th place"),
+    b"FAIL en rank 13"
+  )) {
+    return false
+  }
+  if (!assertEqStr(
+    output,
+    english.placeRank(21i64),
+    join2(isolate("21"), "st place"),
+    b"FAIL en rank 21"
+  )) {
+    return false
+  }
+  if (!assertEqStr(
+    output,
+    english.placeRank(22i64),
+    join2(isolate("22"), "nd place"),
+    b"FAIL en rank 22"
+  )) {
+    return false
+  }
+  if (!assertEqStr(
+    output,
+    english.placeRank(23i64),
+    join2(isolate("23"), "rd place"),
+    b"FAIL en rank 23"
+  )) {
+    return false
+  }
+
+  // Other locales + zh-Hant-TW static fallback -> zh-Hans
+  if (!assertEqStr(
+    output,
+    simplifiedChinese.placeRank(3i64),
+    join3("第 ", isolate("3"), " 名"),
+    b"FAIL zhHans rank"
+  )) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      traditionalChinese.placeRank(3i64),
+      join3("第 ", isolate("3"), " 名"),
+      b"FAIL zhTw rank fallback -> zh-Hans"
+    )
+  ) {
+    return false
+  }
+  if (!assertEqStr(
+    output,
+    arabic.placeRank(1i64),
+    join2("المركز ", isolate("1")),
+    b"FAIL ar rank"
+  )) {
+    return false
+  }
+  if (!assertEqStr(
+    output,
+    russian.placeRank(2i64),
+    join2(isolate("2"), "-е место"),
+    b"FAIL ru rank"
+  )) {
+    return false
+  }
+  if (!assertEqStr(
+    output,
+    polish.placeRank(3i64),
+    join2(isolate("3"), ". miejsce"),
+    b"FAIL pl rank"
+  )) {
+    return false
+  }
+
+  // Enum selector (`UserRoleBadgeRole`: Admin, Editor, Guest)
+  if (!assertEqStr(
+    output,
+    english.userRoleBadge(UserRoleBadgeRole.Admin),
+    "Administrator",
+    b"FAIL en admin"
+  )) {
+    return false
+  }
+  if (!assertEqStr(
+    output,
+    english.userRoleBadge(UserRoleBadgeRole.Editor),
+    "Editor",
+    b"FAIL en editor"
+  )) {
+    return false
+  }
+  if (!assertEqStr(
+    output,
+    english.userRoleBadge(UserRoleBadgeRole.Guest),
+    "Guest",
+    b"FAIL en guest"
+  )) {
+    return false
+  }
+  if (!assertEqStr(
+    output,
+    simplifiedChinese.userRoleBadge(UserRoleBadgeRole.Admin),
+    "管理员",
+    b"FAIL zhHans admin"
+  )) {
+    return false
+  }
+  if (!assertEqStr(
+    output,
+    traditionalChinese.userRoleBadge(UserRoleBadgeRole.Admin),
+    "管理員",
+    b"FAIL zhTw admin"
+  )) {
+    return false
+  }
+  if (!assertEqStr(
+    output,
+    arabic.userRoleBadge(UserRoleBadgeRole.Editor),
+    "محرر",
+    b"FAIL ar editor"
+  )) {
+    return false
+  }
+  if (!assertEqStr(
+    output,
+    russian.userRoleBadge(UserRoleBadgeRole.Guest),
+    "Гость",
+    b"FAIL ru guest"
+  )) {
+    return false
+  }
+  if (!assertEqStr(
+    output,
+    polish.userRoleBadge(UserRoleBadgeRole.Editor),
+    "Redaktor",
+    b"FAIL pl editor"
+  )) {
+    return false
+  }
+
+  true
+}
+
+fun main(io: Io): U8 {
+  if (!testLocaleMetaAndResolution(io.out)) { return 1u8 }
+  if (!testStaticAttributesAndBidi(io.out)) { return 1u8 }
+  if (!testCardinalPlurals(io.out)) { return 1u8 }
+  if (!testOrdinalPluralsAndEnums(io.out)) { return 1u8 }
+
+  io.out.println(b"ok demo.basic e2e_test")
+  0u8
+}

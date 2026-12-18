@@ -1,0 +1,347 @@
+package i18n.compiler
+
+// Variable-usage collection over inlined patterns.
+
+data SelectSite(val sourceIndex: U64, val selectIndex: U64)
+
+data UsageSite(val sourceIndex: U64, val span: SourceSpan)
+
+data AnnSite(val sourceIndex: U64, val annotation: ParamTypeAnnotation, val span: SourceSpan)
+
+data PluralAnnSite(val sourceIndex: U64, val kind: PluralKind, val span: SourceSpan)
+
+private partial fun collectPatternVarsElem(
+  inlinedArena: &InlinedArena,
+  element: &InlinedElement,
+  visited: &mut U64Set,
+  order: &mut Buf<String>,
+  firstIndexByName: &mut Map<String, U64>,
+  firstSpans: &mut Buf<SourceSpan>,
+) {
+  when (element) {
+    is InlinedElement.Text -> {}
+    is InlinedElement.VarRef -> {
+      val name = element.name.share()
+      if (!firstIndexByName.contains(name)) {
+        firstIndexByName.set(name.share(), firstSpans.len)
+        firstSpans.push(element.span)
+        order.push(name)
+      }
+    }
+    is InlinedElement.FormatNumber -> {
+      val argument = cloneInlinedNumArg(inlinedArena.numberFormats[element.formatIndex].argument)
+      when (argument) {
+        is InlinedNumberArg.VarRef -> {
+          val name = argument.name.share()
+          if (!firstIndexByName.contains(name)) {
+            firstIndexByName.set(name.share(), firstSpans.len)
+            firstSpans.push(argument.span)
+            order.push(name)
+          }
+        }
+        is InlinedNumberArg.Literal -> {}
+      }
+    }
+    is InlinedElement.FormatDateTime -> {
+      val name = inlinedArena.dateTimeFormats[element.formatIndex].parameterName.share()
+      if (!firstIndexByName.contains(name)) {
+        firstIndexByName.set(name.share(), firstSpans.len)
+        firstSpans.push(inlinedArena.dateTimeFormats[element.formatIndex].parameterSpan)
+        order.push(name)
+      }
+    }
+    is InlinedElement.Select -> {
+      val selectIndex = element.selectIndex
+      val selectorName = inlinedArena.selects[selectIndex].selectorName.share()
+      val selectorSpan = inlinedArena.selects[selectIndex].selectorSpan
+      if (!firstIndexByName.contains(selectorName)) {
+        firstIndexByName.set(selectorName.share(), firstSpans.len)
+        firstSpans.push(selectorSpan)
+        order.push(selectorName)
+      }
+      val variants = inlinedArena.selects[selectIndex].variants
+      for (i in variants.start until variants.end) {
+        collectPatternVarsVisited(
+          inlinedArena,
+          inlinedArena.variants[i].patternIndex,
+          visited,
+          order,
+          firstIndexByName,
+          firstSpans,
+        )
+      }
+    }
+    is InlinedElement.MessageRef -> {
+      val targetPattern = inlinedArena.messageReferences[element.referenceIndex].targetPatternIndex
+      if (u64SetAdd(visited, targetPattern)) {
+        collectPatternVarsVisited(
+          inlinedArena,
+          targetPattern,
+          visited,
+          order,
+          firstIndexByName,
+          firstSpans,
+        )
+      }
+    }
+  }
+}
+
+private partial fun collectPatternVarsVisited(
+  inlinedArena: &InlinedArena,
+  patternIndex: U64,
+  visited: &mut U64Set,
+  order: &mut Buf<String>,
+  firstIndexByName: &mut Map<String, U64>,
+  firstSpans: &mut Buf<SourceSpan>,
+) {
+  val elements = inlinedArena.patterns[patternIndex].elements
+  for (i in elements.start until elements.end) {
+    collectPatternVarsElem(
+      inlinedArena,
+      inlinedArena.elements[i],
+      visited,
+      order,
+      firstIndexByName,
+      firstSpans,
+    )
+  }
+}
+
+internal partial fun collectPatternVarsInOrder(
+  inlinedArena: &InlinedArena,
+  patternIndex: U64,
+  order: &mut Buf<String>,
+  firstIndexByName: &mut Map<String, U64>,
+  firstSpans: &mut Buf<SourceSpan>,
+) {
+  var visited = u64SetNew()
+  val _ = u64SetAdd(visited, patternIndex)
+  collectPatternVarsVisited(
+    inlinedArena,
+    patternIndex,
+    visited,
+    order,
+    firstIndexByName,
+    firstSpans
+  )
+}
+
+private partial fun collectVarUsagesElem(
+  inlinedArena: &InlinedArena,
+  sourceIndex: U64,
+  element: &InlinedElement,
+  variableName: &String,
+  visited: &mut U64Set,
+  plainInterpolations: &mut Buf<UsageSite>,
+  selectSites: &mut Buf<SelectSite>,
+  numberCallSites: &mut Buf<UsageSite>,
+  datetimeCallSites: &mut Buf<UsageSite>,
+) {
+  when (element) {
+    is InlinedElement.Text -> {}
+    is InlinedElement.VarRef -> {
+      if (element.name == variableName) {
+        plainInterpolations.push(UsageSite(sourceIndex, element.span))
+      }
+    }
+    is InlinedElement.FormatNumber -> {
+      val argument = cloneInlinedNumArg(inlinedArena.numberFormats[element.formatIndex].argument)
+      when (argument) {
+        is InlinedNumberArg.VarRef -> {
+          if (argument.name == variableName) {
+            numberCallSites.push(
+              UsageSite(sourceIndex, inlinedArena.numberFormats[element.formatIndex].span),
+            )
+          }
+        }
+        is InlinedNumberArg.Literal -> {}
+      }
+    }
+    is InlinedElement.FormatDateTime -> {
+      if (inlinedArena.dateTimeFormats[element.formatIndex].parameterName == variableName) {
+        datetimeCallSites.push(
+          UsageSite(sourceIndex, inlinedArena.dateTimeFormats[element.formatIndex].span),
+        )
+      }
+    }
+    is InlinedElement.Select -> {
+      val selectIndex = element.selectIndex
+      if (inlinedArena.selects[selectIndex].selectorName == variableName) {
+        selectSites.push(SelectSite(sourceIndex, selectIndex))
+      }
+      val variants = inlinedArena.selects[selectIndex].variants
+      for (i in variants.start until variants.end) {
+        collectVarUsagesVisited(
+          inlinedArena,
+          sourceIndex,
+          inlinedArena.variants[i].patternIndex,
+          variableName,
+          visited,
+          plainInterpolations,
+          selectSites,
+          numberCallSites,
+          datetimeCallSites,
+        )
+      }
+    }
+    is InlinedElement.MessageRef -> {
+      val targetPattern = inlinedArena.messageReferences[element.referenceIndex].targetPatternIndex
+      if (u64SetAdd(visited, targetPattern)) {
+        collectVarUsagesVisited(
+          inlinedArena,
+          sourceIndex,
+          targetPattern,
+          variableName,
+          visited,
+          plainInterpolations,
+          selectSites,
+          numberCallSites,
+          datetimeCallSites,
+        )
+      }
+    }
+  }
+}
+
+private partial fun collectVarUsagesVisited(
+  inlinedArena: &InlinedArena,
+  sourceIndex: U64,
+  patternIndex: U64,
+  variableName: &String,
+  visited: &mut U64Set,
+  plainInterpolations: &mut Buf<UsageSite>,
+  selectSites: &mut Buf<SelectSite>,
+  numberCallSites: &mut Buf<UsageSite>,
+  datetimeCallSites: &mut Buf<UsageSite>,
+) {
+  val elements = inlinedArena.patterns[patternIndex].elements
+  for (i in elements.start until elements.end) {
+    collectVarUsagesElem(
+      inlinedArena,
+      sourceIndex,
+      inlinedArena.elements[i],
+      variableName,
+      visited,
+      plainInterpolations,
+      selectSites,
+      numberCallSites,
+      datetimeCallSites,
+    )
+  }
+}
+
+internal partial fun collectVarUsages(
+  inlinedArena: &InlinedArena,
+  sourceIndex: U64,
+  patternIndex: U64,
+  variableName: &String,
+  plainInterpolations: &mut Buf<UsageSite>,
+  selectSites: &mut Buf<SelectSite>,
+  numberCallSites: &mut Buf<UsageSite>,
+  datetimeCallSites: &mut Buf<UsageSite>,
+) {
+  var visited = u64SetNew()
+  val _ = u64SetAdd(visited, patternIndex)
+  collectVarUsagesVisited(
+    inlinedArena,
+    sourceIndex,
+    patternIndex,
+    variableName,
+    visited,
+    plainInterpolations,
+    selectSites,
+    numberCallSites,
+    datetimeCallSites,
+  )
+}
+
+private partial fun collectTargetEnumKeysElem(
+  inlinedArena: &InlinedArena,
+  element: &InlinedElement,
+  variableName: &String,
+  visited: &mut U64Set,
+  seen: &mut Set<String>,
+  output: &mut Buf<String>,
+) {
+  when (element) {
+    is InlinedElement.Select -> {
+      val selectIndex = element.selectIndex
+      val variants = inlinedArena.selects[selectIndex].variants
+      if (inlinedArena.selects[selectIndex].selectorName == variableName) {
+        for (i in variants.start until variants.end) {
+          val key = cloneRawVariantKey(inlinedArena.variants[i].key)
+          when (key) {
+            is RawVariantKey.Identifier -> {
+              if (!seen.contains(key.name)) {
+                val _ = seen.add(key.name.share())
+                output.push(key.name.share())
+              }
+            }
+            is RawVariantKey.Number -> {}
+          }
+        }
+      }
+      for (i in variants.start until variants.end) {
+        collectTargetEnumKeysVisited(
+          inlinedArena,
+          inlinedArena.variants[i].patternIndex,
+          variableName,
+          visited,
+          seen,
+          output,
+        )
+      }
+    }
+    is InlinedElement.MessageRef -> {
+      val targetPattern = inlinedArena.messageReferences[element.referenceIndex].targetPatternIndex
+      if (u64SetAdd(visited, targetPattern)) {
+        collectTargetEnumKeysVisited(
+          inlinedArena,
+          targetPattern,
+          variableName,
+          visited,
+          seen,
+          output,
+        )
+      }
+    }
+    else -> {}
+  }
+}
+
+private partial fun collectTargetEnumKeysVisited(
+  inlinedArena: &InlinedArena,
+  patternIndex: U64,
+  variableName: &String,
+  visited: &mut U64Set,
+  seen: &mut Set<String>,
+  output: &mut Buf<String>,
+) {
+  val elements = inlinedArena.patterns[patternIndex].elements
+  for (i in elements.start until elements.end) {
+    collectTargetEnumKeysElem(
+      inlinedArena,
+      inlinedArena.elements[i],
+      variableName,
+      visited,
+      seen,
+      output,
+    )
+  }
+}
+
+// Ordered FTL identifier variant keys appearing in selects on `variableName` inside `patternIndex` (and any
+// messages it references). Depends only on `(patternIndex, variableName)`, never on the caller's nominal enum.
+internal partial fun collectTargetEnumKeys(
+  inlinedArena: &InlinedArena,
+  patternIndex: U64,
+  variableName: &String,
+): Buf<String> {
+  var visited = u64SetNew()
+  val _ = u64SetAdd(visited, patternIndex)
+  var seen = Set<String>()
+  var output = Buf<String>()
+  collectTargetEnumKeysVisited(inlinedArena, patternIndex, variableName, visited, seen, output)
+  output
+}

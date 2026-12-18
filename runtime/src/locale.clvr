@@ -1,0 +1,526 @@
+package i18n
+
+const MAX_VARIANTS: U64 = 4u64
+
+@derive(Eq, Show)
+enum TextDirection: U8 {
+  Ltr = 0,
+  Rtl = 1,
+}
+
+@derive(Eq, Show)
+enum LocaleError {
+  Empty,
+  InvalidChar(val offset: U64),
+  InvalidLanguage,
+  InvalidSubtag(val offset: U64),
+  TooManyVariants,
+}
+
+@derive(Eq, Show)
+data Locale(
+  val language: String,
+  val script: String,
+  val region: String,
+  val variant: String,
+)
+
+impl TextDirection {
+  fun isRtl(&this): Bool = when (this) {
+    TextDirection.Ltr -> false
+    TextDirection.Rtl -> true
+  }
+}
+
+fun isRtl(direction: TextDirection): Bool = direction.isRtl()
+
+internal fun isAsciiUpper(byte: U8): Bool = byte >= 65u8 && byte <= 90u8
+
+internal fun isAsciiLower(byte: U8): Bool = byte >= 97u8 && byte <= 122u8
+
+internal fun isAsciiAlpha(byte: U8): Bool = isAsciiUpper(byte) || isAsciiLower(byte)
+
+internal fun isAsciiDigit(byte: U8): Bool = byte >= 48u8 && byte <= 57u8
+
+internal fun isAsciiAlnum(byte: U8): Bool = isAsciiAlpha(byte) || isAsciiDigit(byte)
+
+internal fun isSubtagSep(byte: U8): Bool = byte == 45u8 || byte == 95u8
+
+internal fun asciiToLower(byte: U8): U8 =
+  if (byte >= 65u8 && byte <= 90u8) { byte +% 32u8 } else { byte }
+
+internal fun asciiToUpper(byte: U8): U8 =
+  if (byte >= 97u8 && byte <= 122u8) { byte -% 32u8 } else { byte }
+
+internal fun specificityBits(hasScript: Bool, hasRegion: Bool, hasVariant: Bool): U8 {
+  val scriptBit: U8 = if (hasScript) { 1u8 } else { 0u8 }
+  val regionBit: U8 = if (hasRegion) { 1u8 } else { 0u8 }
+  val variantBit: U8 = if (hasVariant) { 1u8 } else { 0u8 }
+  scriptBit +% regionBit +% variantBit
+}
+
+internal fun parentSpecificity(hasScript: Bool, hasRegion: Bool, hasVariant: Bool): U8 {
+  if (hasVariant) {
+    specificityBits(hasScript, hasRegion, false)
+  } else if (hasRegion) {
+    specificityBits(hasScript, false, false)
+  } else if (hasScript) {
+    specificityBits(false, false, false)
+  } else {
+    0u8
+  }
+}
+
+internal fun parentHasScript(hasScript: Bool, hasRegion: Bool, hasVariant: Bool): Bool =
+  if (hasVariant || hasRegion) { hasScript } else { false }
+
+internal fun parentHasRegion(hasScript: Bool, hasRegion: Bool, hasVariant: Bool): Bool =
+  if (hasVariant) { hasRegion } else { false }
+
+internal fun parentHasVariant(hasScript: Bool, hasRegion: Bool, hasVariant: Bool): Bool = false
+
+internal fun parentSpecificityAfter3(hasScript: Bool, hasRegion: Bool, hasVariant: Bool): U8 {
+  val firstHasScript = parentHasScript(hasScript, hasRegion, hasVariant)
+  val firstHasRegion = parentHasRegion(hasScript, hasRegion, hasVariant)
+  val firstHasVariant = parentHasVariant(hasScript, hasRegion, hasVariant)
+  val secondHasScript = parentHasScript(firstHasScript, firstHasRegion, firstHasVariant)
+  val secondHasRegion = parentHasRegion(firstHasScript, firstHasRegion, firstHasVariant)
+  val secondHasVariant = parentHasVariant(firstHasScript, firstHasRegion, firstHasVariant)
+  parentSpecificity(secondHasScript, secondHasRegion, secondHasVariant)
+}
+
+internal fun resolveDirection(
+  hasScript: Bool,
+  scriptIsRtl: Bool,
+  languageIsRtl: Bool
+): TextDirection =
+  if (hasScript) {
+    if (scriptIsRtl) { TextDirection.Rtl } else { TextDirection.Ltr }
+  } else if (languageIsRtl) {
+    TextDirection.Rtl
+  } else {
+    TextDirection.Ltr
+  }
+
+private fun allAlpha(bytes: &Bytes, start: U64, end: U64): Bool {
+  for (i in start until end) {
+    if (!isAsciiAlpha(bytes[i])) { return false }
+  }
+  true
+}
+
+private fun allDigit(bytes: &Bytes, start: U64, end: U64): Bool {
+  for (i in start until end) {
+    if (!isAsciiDigit(bytes[i])) { return false }
+  }
+  true
+}
+
+private fun isLanguageSubtag(bytes: &Bytes, start: U64, end: U64): Bool {
+  val length = end - start
+  (length == 2u64 || length == 3u64) && allAlpha(bytes, start, end)
+}
+
+private fun isScriptSubtag(bytes: &Bytes, start: U64, end: U64): Bool {
+  val length = end - start
+  length == 4u64 && allAlpha(bytes, start, end)
+}
+
+private fun isRegionSubtag(bytes: &Bytes, start: U64, end: U64): Bool {
+  val length = end - start
+  (length == 2u64 && allAlpha(bytes, start, end)) || (length == 3u64 && allDigit(bytes, start, end))
+}
+
+private fun isVariantSubtag(bytes: &Bytes, start: U64, end: U64): Bool {
+  val length = end - start
+  if (length >= 5u64 && length <= 8u64) { return true }
+  length == 4u64 && isAsciiDigit(bytes[start])
+}
+
+private fun sliceLower(bytes: &Bytes, start: U64, end: U64): String {
+  var output = Bytes.withCapacity(end - start)
+  for (i in start until end) {
+    output.push(asciiToLower(bytes[i]))
+  }
+  String(output)
+}
+
+private fun sliceUpper(bytes: &Bytes, start: U64, end: U64): String {
+  var output = Bytes.withCapacity(end - start)
+  for (i in start until end) {
+    output.push(asciiToUpper(bytes[i]))
+  }
+  String(output)
+}
+
+private fun sliceTitle(bytes: &Bytes, start: U64, end: U64): String {
+  var output = Bytes.withCapacity(end - start)
+  for (i in start until end) {
+    if (i == start) {
+      output.push(asciiToUpper(bytes[i]))
+    } else {
+      output.push(asciiToLower(bytes[i]))
+    }
+  }
+  String(output)
+}
+
+private fun containsString(list: &Buf<String>, target: &String): Bool {
+  for (i in 0u64 until list.len) {
+    if (list[i] == target) { return true }
+  }
+  false
+}
+
+private fun joinWithDash(parts: &Buf<String>): String {
+  if (parts.len == 0u64) { return ("") }
+  buildString {
+    for (i in 0u64 until parts.len) {
+      if (i > 0u64) { add("-") }
+      add(parts[i])
+    }
+  }
+}
+
+fun parseLocale(tag: &String): Result<Locale, LocaleError> {
+  val bytes = tag.utf8
+  val length = bytes.len
+  if (length == 0u64) { return Err(LocaleError.Empty) }
+
+  var language = ""
+  var script = ""
+  var region = ""
+  var variants = Buf<String>()
+  // stage: 0 = language, 1 = after language, 2 = after script, 3 = after region, 4 = variants
+  var stage = 0u8
+  var position = 0u64
+
+  while (position < length) decreases (length - position) {
+    if (isSubtagSep(bytes[position])) { return Err(LocaleError.InvalidSubtag(position)) }
+    if (!isAsciiAlnum(bytes[position])) { return Err(LocaleError.InvalidChar(position)) }
+
+    var end = position + 1u64
+    var scanning = true
+    while (scanning && end < length) decreases (length - end) {
+      val byte = bytes[end]
+      if (isSubtagSep(byte)) {
+        scanning = false
+      } else if (!isAsciiAlnum(byte)) {
+        return Err(LocaleError.InvalidChar(end))
+      } else {
+        end = end + 1u64
+      }
+    }
+
+    if (stage == 0u8) {
+      if (!isLanguageSubtag(bytes, position, end)) { return Err(LocaleError.InvalidLanguage) }
+      language = sliceLower(bytes, position, end)
+      stage = 1u8
+    } else if (stage == 1u8) {
+      if (isScriptSubtag(bytes, position, end)) {
+        script = sliceTitle(bytes, position, end)
+        stage = 2u8
+      } else if (isRegionSubtag(bytes, position, end)) {
+        region = sliceUpper(bytes, position, end)
+        stage = 3u8
+      } else if (isVariantSubtag(bytes, position, end)) {
+        variants.push(sliceLower(bytes, position, end))
+        stage = 4u8
+      } else {
+        return Err(LocaleError.InvalidSubtag(position))
+      }
+    } else if (stage == 2u8) {
+      if (isRegionSubtag(bytes, position, end)) {
+        region = sliceUpper(bytes, position, end)
+        stage = 3u8
+      } else if (isVariantSubtag(bytes, position, end)) {
+        variants.push(sliceLower(bytes, position, end))
+        stage = 4u8
+      } else {
+        return Err(LocaleError.InvalidSubtag(position))
+      }
+    } else {
+      if (!isVariantSubtag(
+        bytes,
+        position,
+        end
+      )) { return Err(LocaleError.InvalidSubtag(position)) }
+      val variant = sliceLower(bytes, position, end)
+      if (containsString(variants, variant)) { return Err(LocaleError.InvalidSubtag(position)) }
+      if (variants.len >= MAX_VARIANTS) { return Err(LocaleError.TooManyVariants) }
+      variants.push(variant)
+      stage = 4u8
+    }
+
+    if (end < length) {
+      if (end + 1u64 == length) { return Err(LocaleError.InvalidSubtag(end)) }
+      position = end + 1u64
+    } else {
+      position = length
+    }
+  }
+
+  Ok(Locale(language, script, region, joinWithDash(variants)))
+}
+
+private fun isRtlScript(script: &String): Bool =
+  script == "Arab" ||
+  script == "Hebr" ||
+  script == "Syrc" ||
+  script == "Thaa" ||
+  script == "Nkoo" ||
+  script == "Adlm" ||
+  script == "Tfng" ||
+  script == "Mend" ||
+  script == "Rohg" ||
+  script == "Samr" ||
+  script == "Mand" ||
+  script == "Yezi"
+
+private fun isRtlLanguage(language: &String): Bool =
+  language == "ar" ||
+  language == "he" ||
+  language == "iw" ||
+  language == "fa" ||
+  language == "ur" ||
+  language == "ps" ||
+  language == "sd" ||
+  language == "yi" ||
+  language == "ji" ||
+  language == "ug" ||
+  language == "dv" ||
+  language == "syr" ||
+  language == "ckb" ||
+  language == "azb" ||
+  language == "glk" ||
+  language == "mzn" ||
+  language == "nqo" ||
+  language == "pnb" ||
+  language == "prs" ||
+  language == "arc"
+
+private fun cloneLocale(locale: &Locale): Locale =
+  Locale(
+    locale.language.share(),
+    locale.script.share(),
+    locale.region.share(),
+    locale.variant.share(),
+  )
+
+private fun containsLocale(chain: &Buf<Locale>, target: &Locale): Bool {
+  for (i in 0u64 until chain.len) {
+    if (chain[i] == target) { return true }
+  }
+  false
+}
+
+impl Locale {
+  fun toTag(&this): String {
+    val language = this.language.share()
+    val script = this.script.share()
+    val region = this.region.share()
+    val variant = this.variant.share()
+    buildString {
+      add(language)
+      if (script.len > 0u64) {
+        add("-")
+        add(script)
+      }
+      if (region.len > 0u64) {
+        add("-")
+        add(region)
+      }
+      if (variant.len > 0u64) {
+        add("-")
+        add(variant)
+      }
+    }
+  }
+
+  fun direction(&this): TextDirection {
+    val hasScript = this.script.len > 0u64
+    val scriptIsRtl = if (hasScript) { isRtlScript(this.script) } else { false }
+    val languageIsRtl = if (hasScript) { false } else { isRtlLanguage(this.language) }
+    resolveDirection(hasScript, scriptIsRtl, languageIsRtl)
+  }
+
+  fun specificity(&this): U8 =
+    specificityBits(this.script.len > 0u64, this.region.len > 0u64, this.variant.len > 0u64)
+
+  fun parent(&this): Locale? {
+    if (this.variant.len > 0u64) {
+      return Locale(this.language.share(), this.script.share(), this.region.share(), "")
+    }
+    if (this.region.len > 0u64) {
+      return Locale(this.language.share(), this.script.share(), "", "")
+    }
+    if (this.script.len > 0u64) {
+      return Locale(this.language.share(), "", "", "")
+    }
+    null
+  }
+
+  fun fallbackChain(&this, defaultLocale: &Locale): Buf<Locale> {
+    var chain = Buf<Locale>()
+    var current = cloneLocale(this)
+    var steps = current.specificity().toU64() +% 1u64
+    while (steps > 0u64) decreases (steps) {
+      if (!containsLocale(chain, current)) { chain.push(cloneLocale(current)) }
+      val next = current.parent()
+      steps = steps - 1u64
+      if (next != null) {
+        current = next
+      } else {
+        break
+      }
+    }
+    if (!containsLocale(chain, defaultLocale)) { chain.push(cloneLocale(defaultLocale)) }
+    chain
+  }
+}
+
+fun matchLocale(requested: &Locale, supported: &Buf<Locale>, defaultIndex: U64): U64
+  requires defaultIndex < supported.len
+  ensures result < supported.len
+    proof by lean:
+      intro requested supported defaultIndex l__r h
+      have hbind : ∀ {α β : Type} (x : Except Trap α) (f : α → Except Trap β) (r : β),
+          Bind.bind x f = Except.ok r → ∃ a, x = Except.ok a ∧ f a = Except.ok r := by
+        intro α β x f r hx
+        cases x with
+        | error e => cases hx
+        | ok a => exact ⟨a, rfl, hx⟩
+      unfold matchLocale at h
+      rcases hbind _ _ _ h with ⟨_, hreq, h⟩
+      unfold chkReq at hreq
+      cases hcond : decide (defaultIndex < UInt64.ofNat supported.size)
+      · rw [hcond] at hreq
+        cases hreq
+      · rcases hbind _ _ _ h with ⟨_, _, h⟩
+        rcases hbind _ _ _ h with ⟨_, _, h⟩
+        rcases hbind _ _ _ h with ⟨st, _, h⟩
+        simp only [Pure.pure, Except.pure, Except.ok.injEq] at h
+        cases hf : decide (st.1 < UInt64.ofNat supported.size)
+        · rw [hf] at h
+          simp only [Bool.false_eq_true, ↓reduceIte] at h
+          subst h
+          exact hcond
+        · rw [hf] at h
+          simp only [↓reduceIte] at h
+          subst h
+          exact hf
+{
+  val defaultLocale = cloneLocale(supported[defaultIndex])
+  val chain = requested.fallbackChain(defaultLocale)
+  var found = defaultIndex
+  var matched = false
+  for (i in 0u64 until chain.len) {
+    if (!matched) {
+      for (j in 0u64 until supported.len) {
+        if (!matched && supported[j] == chain[i]) {
+          found = j
+          matched = true
+        }
+      }
+    }
+  }
+  if (found < supported.len) { found } else { defaultIndex }
+}
+
+law asciiToLower_idempotent(byte: U8): asciiToLower(asciiToLower(byte)) == asciiToLower(byte)
+  proof by bv
+
+law asciiToLower_no_uppercase(byte: U8): !isAsciiUpper(asciiToLower(byte))
+  proof by bv
+
+law asciiToUpper_idempotent(byte: U8): asciiToUpper(asciiToUpper(byte)) == asciiToUpper(byte)
+  proof by bv
+
+law asciiToUpper_no_lowercase(byte: U8): !isAsciiLower(asciiToUpper(byte))
+  proof by bv
+
+law asciiToLower_preserves_alpha(byte: U8): isAsciiAlpha(byte) == isAsciiAlpha(asciiToLower(byte))
+  proof by bv
+
+law asciiToUpper_preserves_alpha(byte: U8): isAsciiAlpha(byte) == isAsciiAlpha(asciiToUpper(byte))
+  proof by bv
+
+law asciiCase_normalize_consistent(byte: U8):
+  asciiToLower(asciiToUpper(byte)) == asciiToLower(byte)
+  proof by bv
+
+law specificityBits_bound(hasScript: Bool, hasRegion: Bool, hasVariant: Bool):
+  specificityBits(hasScript, hasRegion, hasVariant) <= 3u8
+  proof by bv
+
+law parentSpecificity_strict_decrease(hasScript: Bool, hasRegion: Bool, hasVariant: Bool):
+  specificityBits(hasScript, hasRegion, hasVariant) == 0u8 ||
+  parentSpecificity(hasScript, hasRegion, hasVariant) <
+  specificityBits(hasScript, hasRegion, hasVariant)
+  proof by bv
+
+law asciiClasses_disjoint_and_7bit(byte: U8):
+  !(isAsciiUpper(byte) && isAsciiLower(byte)) &&
+  !(isAsciiAlpha(byte) && isAsciiDigit(byte)) &&
+  !(isAsciiAlnum(byte) && isSubtagSep(byte)) &&
+  (!isAsciiAlnum(byte) || byte <= 0x7Fu8) &&
+  (!isSubtagSep(byte) || byte <= 0x7Fu8)
+  proof by bv
+
+law asciiCase_preserves_alnum_digit_sep_and_7bit(byte: U8):
+  isAsciiDigit(asciiToLower(byte)) == isAsciiDigit(byte) &&
+  isAsciiDigit(asciiToUpper(byte)) == isAsciiDigit(byte) &&
+  isAsciiAlnum(asciiToLower(byte)) == isAsciiAlnum(byte) &&
+  isAsciiAlnum(asciiToUpper(byte)) == isAsciiAlnum(byte) &&
+  isSubtagSep(asciiToLower(byte)) == isSubtagSep(byte) &&
+  isSubtagSep(asciiToUpper(byte)) == isSubtagSep(byte) &&
+  (byte > 0x7Fu8 || (asciiToLower(byte) <= 0x7Fu8 && asciiToUpper(byte) <= 0x7Fu8))
+  proof by bv
+
+law asciiCase_upper_normalize_consistent(byte: U8):
+  asciiToUpper(asciiToLower(byte)) == asciiToUpper(byte)
+  proof by bv
+
+law asciiCase_nonalpha_identity(byte: U8):
+  isAsciiAlpha(byte) || (asciiToLower(byte) == byte && asciiToUpper(byte) == byte)
+  proof by bv
+
+law parentState_matches_parentSpecificity(hasScript: Bool, hasRegion: Bool, hasVariant: Bool):
+  specificityBits(
+    parentHasScript(hasScript, hasRegion, hasVariant),
+    parentHasRegion(hasScript, hasRegion, hasVariant),
+    parentHasVariant(hasScript, hasRegion, hasVariant),
+  ) == parentSpecificity(hasScript, hasRegion, hasVariant)
+  proof by bv
+
+law parentSpecificity_decreases_by_one(hasScript: Bool, hasRegion: Bool, hasVariant: Bool):
+  specificityBits(hasScript, hasRegion, hasVariant) == 0u8 ||
+  parentSpecificity(hasScript, hasRegion, hasVariant) + 1u8 ==
+  specificityBits(hasScript, hasRegion, hasVariant)
+  proof by bv
+
+law parentSpecificity_terminates_within_3_steps(hasScript: Bool, hasRegion: Bool, hasVariant: Bool):
+  parentSpecificityAfter3(hasScript, hasRegion, hasVariant) == 0u8
+  proof by bv
+
+law resolveDirection_script_overrides_language(scriptIsRtl: Bool, languageIsRtl: Bool):
+  isRtl(resolveDirection(true, scriptIsRtl, languageIsRtl)) == scriptIsRtl
+  proof by
+    cases scriptIsRtl
+    simp
+    simp
+
+law resolveDirection_uses_language_when_no_script(scriptIsRtl: Bool, languageIsRtl: Bool):
+  isRtl(resolveDirection(false, scriptIsRtl, languageIsRtl)) == languageIsRtl
+  proof by
+    cases languageIsRtl
+    simp
+    simp
+
+law isRtl_direction_bijection(direction: TextDirection):
+  (direction == TextDirection.Rtl) == isRtl(direction) &&
+  (direction == TextDirection.Ltr) == !isRtl(direction)
+  proof by
+    cases direction
+    simp
+    simp

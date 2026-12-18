@@ -1,0 +1,189 @@
+import i18n.*
+import std.{StringBuilder, stringBuilder}
+
+fun hasPrefix3(text: &String, byte0: U8, byte1: U8, byte2: U8): Bool {
+  val bytes = text.utf8
+  bytes.len >= 3u64 && bytes[0u64] == byte0 && bytes[1u64] == byte1 && bytes[2u64] == byte2
+}
+
+fun hasSuffix3(text: &String, byte0: U8, byte1: U8, byte2: U8): Bool {
+  val bytes = text.utf8
+  bytes.len >= 3u64 &&
+    bytes[bytes.len - 3u64] == byte0 &&
+    bytes[bytes.len - 2u64] == byte1 &&
+    bytes[bytes.len - 1u64] == byte2
+}
+
+fun main(io: Io): U8 {
+  // Raw marker UTF-8 encoding checks
+  var markersBuilder = stringBuilder()
+  appendFsi(markersBuilder)
+  appendPdi(markersBuilder)
+  appendLri(markersBuilder)
+  appendRli(markersBuilder)
+  val markers = markersBuilder.build()
+  val markerBytes = markers.utf8
+  if (
+    markerBytes.len != 12u64 ||
+      markerBytes[0u64] != 0xE2u8 ||
+      markerBytes[1u64] != 0x81u8 ||
+      markerBytes[2u64] != 0xA8u8 ||
+      markerBytes[3u64] != 0xE2u8 ||
+      markerBytes[4u64] != 0x81u8 ||
+      markerBytes[5u64] != 0xA9u8 ||
+      markerBytes[6u64] != 0xE2u8 ||
+      markerBytes[7u64] != 0x81u8 ||
+      markerBytes[8u64] != 0xA6u8 ||
+      markerBytes[9u64] != 0xE2u8 ||
+      markerBytes[10u64] != 0x81u8 ||
+      markerBytes[11u64] != 0xA7u8
+  ) {
+    io.out.println(b"FAIL bidi marker UTF-8 bytes")
+    return 1u8
+  }
+
+  // isolate("")
+  val isolatedEmpty = isolate("")
+  if (
+    isolatedEmpty.len != 6u64 ||
+      !hasPrefix3(isolatedEmpty, FSI_B0, FSI_B1, FSI_B2) ||
+      !hasSuffix3(isolatedEmpty, PDI_B0, PDI_B1, PDI_B2)
+  ) {
+    io.out.println(b"FAIL isolate empty")
+    return 1u8
+  }
+
+  // isolate("Alice")
+  val isolatedAlice = isolate("Alice")
+  if (
+    isolatedAlice.len != 11u64 ||
+      !hasPrefix3(isolatedAlice, FSI_B0, FSI_B1, FSI_B2) ||
+      !hasSuffix3(isolatedAlice, PDI_B0, PDI_B1, PDI_B2)
+  ) {
+    io.out.println(b"FAIL isolate Alice")
+    return 1u8
+  }
+  val aliceBytes = isolatedAlice.utf8
+  if (
+    aliceBytes[3u64] != 65u8 ||
+      aliceBytes[4u64] != 108u8 ||
+      aliceBytes[5u64] != 105u8 ||
+      aliceBytes[6u64] != 99u8 ||
+      aliceBytes[7u64] != 101u8
+  ) {
+    io.out.println(b"FAIL isolate Alice inner bytes")
+    return 1u8
+  }
+
+  // isolateDir LTR and RTL
+  val ltr = isolateDir("abc", TextDirection.Ltr)
+  if (
+    ltr.len != 9u64 ||
+      !hasPrefix3(ltr, LRI_B0, LRI_B1, LRI_B2) ||
+      !hasSuffix3(ltr, PDI_B0, PDI_B1, PDI_B2)
+  ) {
+    io.out.println(b"FAIL isolateDir Ltr")
+    return 1u8
+  }
+  val rtl = isolateDir("مرحبا", TextDirection.Rtl)
+  if (
+    rtl.len != 16u64 ||
+      !hasPrefix3(rtl, RLI_B0, RLI_B1, RLI_B2) ||
+      !hasSuffix3(rtl, PDI_B0, PDI_B1, PDI_B2)
+  ) {
+    io.out.println(b"FAIL isolateDir Rtl")
+    return 1u8
+  }
+
+  // appendIsolatedI64 & appendIsolatedU64
+  var numberBuilder = stringBuilder()
+  appendIsolatedI64(numberBuilder, -42i64)
+  val negativeString = numberBuilder.build()
+  val negativeBytes = negativeString.utf8
+  if (
+    negativeString.len != 9u64 ||
+      !hasPrefix3(negativeString, FSI_B0, FSI_B1, FSI_B2) ||
+      !hasSuffix3(negativeString, PDI_B0, PDI_B1, PDI_B2) ||
+      negativeBytes[3u64] != 45u8 ||
+      negativeBytes[4u64] != 52u8 ||
+      negativeBytes[5u64] != 50u8
+  ) {
+    io.out.println(b"FAIL appendIsolatedI64 -42")
+    return 1u8
+  }
+
+  var minimumBuilder = stringBuilder()
+  val minimumI64 = -9223372036854775807i64 - 1i64
+  appendIsolatedI64(minimumBuilder, minimumI64)
+  val minimumString = minimumBuilder.build()
+  if (
+    minimumString.len != 26u64 ||
+      !hasPrefix3(minimumString, FSI_B0, FSI_B1, FSI_B2) ||
+      !hasSuffix3(minimumString, PDI_B0, PDI_B1, PDI_B2)
+  ) {
+    io.out.println(b"FAIL appendIsolatedI64 I64.MIN")
+    return 1u8
+  }
+
+  var unsignedBuilder = stringBuilder()
+  appendIsolatedU64(unsignedBuilder, 12345u64)
+  val unsignedString = unsignedBuilder.build()
+  if (
+    unsignedString.len != 11u64 ||
+      !hasPrefix3(unsignedString, FSI_B0, FSI_B1, FSI_B2) ||
+      !hasSuffix3(unsignedString, PDI_B0, PDI_B1, PDI_B2)
+  ) {
+    io.out.println(b"FAIL appendIsolatedU64")
+    return 1u8
+  }
+
+  var maximumUnsignedBuilder = stringBuilder()
+  appendIsolatedU64(maximumUnsignedBuilder, 18446744073709551615u64)
+  val maximumUnsignedString = maximumUnsignedBuilder.build()
+  val maximumUnsignedBytes = maximumUnsignedString.utf8
+  if (
+    maximumUnsignedString.len != 26u64 ||
+      !hasPrefix3(maximumUnsignedString, FSI_B0, FSI_B1, FSI_B2) ||
+      !hasSuffix3(maximumUnsignedString, PDI_B0, PDI_B1, PDI_B2) ||
+      maximumUnsignedBytes[3u64] != 49u8 ||
+      maximumUnsignedBytes[22u64] != 53u8
+  ) {
+    io.out.println(b"FAIL appendIsolatedU64 U64.MAX")
+    return 1u8
+  }
+
+  // Receiver-lambda DSL: buildString + impl StringBuilder (isolated, nested isolated, isolatedDir)
+  val nestedIsolated = buildString {
+    add("Hi ")
+    isolated {
+      add("[")
+      addIsolated("Ada")
+      add(":")
+      addIsolatedI64(-7i64)
+      add("/")
+      addIsolatedU64(9u64)
+      add("]")
+    }
+  }
+  if (nestedIsolated != "Hi ⁨[⁨Ada⁩:⁨-7⁩/⁨9⁩]⁩") {
+    io.out.println(b"FAIL buildString nested isolated DSL")
+    return 1u8
+  }
+
+  val directedIsolated = buildString {
+    isolatedDir(TextDirection.Ltr) { add("LTR") }
+    add(" ")
+    isolatedDir(TextDirection.Rtl) { add("RTL") }
+  }
+  if (
+    directedIsolated.len != 19u64 ||
+      !hasPrefix3(directedIsolated, LRI_B0, LRI_B1, LRI_B2) ||
+      !hasSuffix3(directedIsolated, PDI_B0, PDI_B1, PDI_B2)
+  ) {
+    io.out.println(b"FAIL buildString isolatedDir DSL")
+    return 1u8
+  }
+
+  io.out.println(b"ok i18n bidi_test")
+  0u8
+}

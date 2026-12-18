@@ -1,0 +1,9 @@
+[package]
+name = "i18n.compiler"
+
+[deps]
+i18n = { path = "../runtime" }
+
+[[test]]
+name = "compiler_unit"
+entry = "tests/compiler_test.clvr"

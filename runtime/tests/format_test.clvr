@@ -1,0 +1,534 @@
+import i18n.*
+import std.{StringBuilder, stringBuilder}
+
+data MockHostFormatter(val tag: String)
+
+impl L10nFormatter for MockHostFormatter {
+  fun formatNumber(
+    &this,
+    locale: &String,
+    value: &DecimalValue,
+    options: &NumberFormatOptions,
+  ): String {
+    var builder = stringBuilder()
+    builder.add(this.tag)
+    builder.add(":")
+    builder.add(locale)
+    builder.add(":num:")
+    if (value.negative) { builder.add("-") }
+    builder.addU64(value.integerPart)
+    if (options.style == NumberStyle.Currency && options.currency.len > 0u64) {
+      builder.add(":")
+      builder.add(options.currency)
+    }
+    builder.build()
+  }
+
+  fun formatDateTime(
+    &this,
+    locale: &String,
+    value: &DateTimeValue,
+    options: &DateTimeFormatOptions,
+  ): String {
+    var builder = stringBuilder()
+    builder.add(this.tag)
+    builder.add(":")
+    builder.add(locale)
+    builder.add(":dt:")
+    builder.addI64(value.year.toI64())
+    if (options.hasHour12 && options.hour12) { builder.add(":12h") }
+    builder.build()
+  }
+}
+
+fun <F: L10nFormatter> renderBoth(
+  formatter: &F,
+  locale: &String,
+  number: &DecimalValue,
+  numberOptions: &NumberFormatOptions,
+  dateTime: &DateTimeValue,
+  dateTimeOptions: &DateTimeFormatOptions,
+): String {
+  var builder = stringBuilder()
+  builder.add(formatter.formatNumber(locale, number, numberOptions))
+  builder.add(" | ")
+  builder.add(formatter.formatDateTime(locale, dateTime, dateTimeOptions))
+  builder.build()
+}
+
+fun testDecimalConstructors(output: &mut Out): Bool {
+  val minimumI64 = -9223372036854775807i64 - 1i64
+  val minimumDecimal = decimalFromI64(minimumI64)
+  if (
+    !minimumDecimal.negative ||
+      minimumDecimal.integerPart != 9223372036854775808u64 ||
+      minimumDecimal.fractionalDigits != 0u64 ||
+      minimumDecimal.scale != 0u8
+  ) {
+    output.println(b"FAIL decimalFromI64 I64.MIN")
+    return false
+  }
+
+  val zeroDecimal = decimalFromI64(0i64)
+  if (zeroDecimal.negative || zeroDecimal.integerPart != 0u64 || zeroDecimal.scale != 0u8) {
+    output.println(b"FAIL decimalFromI64 zero")
+    return false
+  }
+
+  val negativeDecimal = decimalFromI64(-42i64)
+  if (!negativeDecimal.negative || negativeDecimal.integerPart != 42u64 || negativeDecimal.scale != 0u8) {
+    output.println(b"FAIL decimalFromI64 -42")
+    return false
+  }
+
+  val maximumU64 = 0xFFFFFFFFFFFFFFFFu64
+  val maximumUnsignedDecimal = decimalFromU64(maximumU64)
+  if (
+    maximumUnsignedDecimal.negative ||
+      maximumUnsignedDecimal.integerPart != maximumU64 ||
+      maximumUnsignedDecimal.fractionalDigits != 0u64 ||
+      maximumUnsignedDecimal.scale != 0u8
+  ) {
+    output.println(b"FAIL decimalFromU64 U64.MAX")
+    return false
+  }
+
+  // -0.50 preserves negative sign and trailing zero scale
+  val negativeHalf = decimalValue(true, 0u64, 50u64, 2u8)
+  if (
+    !negativeHalf.negative ||
+      negativeHalf.integerPart != 0u64 ||
+      negativeHalf.fractionalDigits != 50u64 ||
+      negativeHalf.scale != 2u8
+  ) {
+    output.println(b"FAIL decimalValue -0.50")
+    return false
+  }
+
+  // -0 and -0.00 normalize zero sign to false
+  val negativeZero = decimalValue(true, 0u64, 0u64, 0u8)
+  val negativeZeroFraction = decimalValue(true, 0u64, 0u64, 2u8)
+  if (
+    negativeZero.negative || negativeZeroFraction.negative || negativeZeroFraction.scale != 2u8
+  ) {
+    output.println(b"FAIL decimalValue -0 normalize")
+    return false
+  }
+
+  // 1.200 preserves trailing zeros
+  val trailingZeros = decimalValue(false, 1u64, 200u64, 3u8)
+  if (
+    trailingZeros.integerPart != 1u64 ||
+      trailingZeros.fractionalDigits != 200u64 ||
+      trailingZeros.scale != 3u8
+  ) {
+    output.println(b"FAIL decimalValue 1.200")
+    return false
+  }
+
+  // Scale clamping to MAX_DECIMAL_SCALE (18) and modulo bound on fractionalDigits
+  val clampedScale = decimalValue(false, 7u64, 123u64, 25u8)
+  val zeroScale = decimalValue(false, 5u64, 99u64, 0u8)
+  val wrappedFraction = decimalValue(false, 1u64, 1234u64, 2u8)
+  if (
+    clampedScale.scale != MAX_DECIMAL_SCALE ||
+      clampedScale.fractionalDigits != 123u64 ||
+      zeroScale.fractionalDigits != 0u64 ||
+      wrappedFraction.fractionalDigits != 34u64
+  ) {
+    output.println(b"FAIL decimalValue scale/frac clamp")
+    return false
+  }
+  true
+}
+
+fun testPluralOperands(output: &mut Out): Bool {
+  val minimumI64 = -9223372036854775807i64 - 1i64
+  val minimumOperands = decimalFromI64(minimumI64).toPluralOperands()
+  if (minimumOperands != PluralOperands(9223372036854775808u64, 0u8, 0u8, 0u64, 0u64, 0u8)) {
+    output.println(b"FAIL toPluralOperands I64.MIN")
+    return false
+  }
+
+  val maximumU64 = 0xFFFFFFFFFFFFFFFFu64
+  val maximumOperands = decimalFromU64(maximumU64).toPluralOperands()
+  if (maximumOperands != PluralOperands(maximumU64, 0u8, 0u8, 0u64, 0u64, 0u8)) {
+    output.println(b"FAIL toPluralOperands U64.MAX")
+    return false
+  }
+
+  // -0.50 -> i=0, v=2, w=1, f=50, t=5
+  val negativeHalfOperands = decimalValue(true, 0u64, 50u64, 2u8).toPluralOperands()
+  if (negativeHalfOperands != PluralOperands(0u64, 2u8, 1u8, 50u64, 5u64, 0u8)) {
+    output.println(b"FAIL toPluralOperands -0.50")
+    return false
+  }
+
+  // 1.200 -> i=1, v=3, w=1, f=200, t=2
+  val trailingOperands = decimalValue(false, 1u64, 200u64, 3u8).toPluralOperands()
+  if (trailingOperands != PluralOperands(1u64, 3u8, 1u8, 200u64, 2u64, 0u8)) {
+    output.println(b"FAIL toPluralOperands 1.200")
+    return false
+  }
+
+  // 1 with default options -> One in English
+  val one = decimalFromI64(1i64)
+  val defaultOptions = defaultNumberFormatOptions()
+  if (cardinalEn(one.toPluralOperandsWithOptions(defaultOptions)) != PluralCategory.One) {
+    output.println(b"FAIL toPluralOperandsWithOptions default 1")
+    return false
+  }
+
+  // 1 with minimumFractionDigits = 2 -> PluralOperands(1, v=2, w=0, f=0, t=0, c=0) -> Other in English
+  val minimumTwoOptions = defaultOptions.copy(minimumFractionDigits = 2u8)
+  val oneWithMinimumTwo = one.toPluralOperandsWithOptions(minimumTwoOptions)
+  if (
+    oneWithMinimumTwo != PluralOperands(1u64, 2u8, 0u8, 0u64, 0u64, 0u8) ||
+      cardinalEn(oneWithMinimumTwo) != PluralCategory.Other
+  ) {
+    output.println(b"FAIL toPluralOperandsWithOptions minimumFractionDigits=2")
+    return false
+  }
+
+  // Percent scaling: 0.01 -> 1% (One), 0.125 -> 12.5% (Other)
+  val percentOptions = defaultOptions.copy(style = NumberStyle.Percent)
+  val percentOne = decimalValue(false, 0u64, 1u64, 2u8).toPluralOperandsWithOptions(percentOptions)
+  val percentTwelvePointFive =
+    decimalValue(false, 0u64, 125u64, 3u8).toPluralOperandsWithOptions(percentOptions)
+  if (
+    percentOne != PluralOperands(1u64, 0u8, 0u8, 0u64, 0u64, 0u8) ||
+      cardinalEn(percentOne) != PluralCategory.One ||
+      percentTwelvePointFive != PluralOperands(12u64, 1u8, 1u8, 5u64, 5u64, 0u8) ||
+      cardinalEn(percentTwelvePointFive) != PluralCategory.Other
+  ) {
+    output.println(b"FAIL toPluralOperandsWithOptions percent")
+    return false
+  }
+
+  // Rounding carry: 0.999 with maximumFractionDigits=2 -> 1.00 (i=1, v=2, w=0, Other)
+  val roundTwoOptions =
+    defaultOptions.copy(maximumFractionDigits = 2u8, hasMaximumFractionDigits = true)
+  val carryTwo =
+    decimalValue(false, 0u64, 999u64, 3u8).toPluralOperandsWithOptions(roundTwoOptions)
+  if (
+    carryTwo != PluralOperands(1u64, 2u8, 0u8, 0u64, 0u64, 0u8) ||
+      cardinalEn(carryTwo) != PluralCategory.Other
+  ) {
+    output.println(b"FAIL toPluralOperandsWithOptions carry maxFrac=2")
+    return false
+  }
+
+  // Rounding carry to integer: 0.999 with maximumFractionDigits=0 -> 1 (i=1, v=0, One)
+  val roundZeroOptions =
+    defaultOptions.copy(maximumFractionDigits = 0u8, hasMaximumFractionDigits = true)
+  val carryZero =
+    decimalValue(false, 0u64, 999u64, 3u8).toPluralOperandsWithOptions(roundZeroOptions)
+  if (
+    carryZero != PluralOperands(1u64, 0u8, 0u8, 0u64, 0u64, 0u8) ||
+      cardinalEn(carryZero) != PluralCategory.One
+  ) {
+    output.println(b"FAIL toPluralOperandsWithOptions carry maxFrac=0")
+    return false
+  }
+
+  // U64.MAX with Percent must never trap
+  val hugePercentOperands = decimalFromU64(maximumU64).toPluralOperandsWithOptions(percentOptions)
+  if (
+    hugePercentOperands.integerDigits != maximumU64 ||
+      hugePercentOperands.fractionDigitCount != 0u8
+  ) {
+    output.println(b"FAIL toPluralOperandsWithOptions U64.MAX percent")
+    return false
+  }
+  true
+}
+
+fun testBasicFormatNumber(output: &mut Out): Bool {
+  val formatter = basicFormatter()
+  val english = "en"
+  val defaultOptions = defaultNumberFormatOptions()
+
+  if (
+    formatter.formatNumber(english, decimalFromI64(0i64), defaultOptions) != "0" ||
+      formatter.formatNumber(english, decimalFromI64(1234567i64), defaultOptions) != "1,234,567" ||
+      formatter.formatNumber(english, decimalFromI64(-1234567i64), defaultOptions) !=
+      "-1,234,567" ||
+      formatter.formatNumber(english, decimalValue(true, 0u64, 50u64, 2u8), defaultOptions) !=
+      "-0.50" ||
+      formatter.formatNumber(english, decimalValue(false, 1u64, 200u64, 3u8), defaultOptions) !=
+      "1.200"
+  ) {
+    output.println(b"FAIL BasicFormatter decimal basics")
+    return false
+  }
+
+  val minimumI64 = -9223372036854775807i64 - 1i64
+  val maximumU64 = 0xFFFFFFFFFFFFFFFFu64
+  val noGrouping = defaultOptions.copy(useGrouping = false)
+  if (
+    formatter.formatNumber(english, decimalFromI64(minimumI64), noGrouping) !=
+      "-9223372036854775808" ||
+      formatter.formatNumber(english, decimalFromU64(maximumU64), noGrouping) !=
+      "18446744073709551615" ||
+      formatter.formatNumber(english, decimalFromI64(1234567i64), noGrouping) != "1234567"
+  ) {
+    output.println(b"FAIL BasicFormatter extremes & no grouping")
+    return false
+  }
+
+  // minimumIntegerDigits with and without grouping
+  val minimumFourIntegerDigits = defaultOptions.copy(minimumIntegerDigits = 4u8)
+  val minimumFourIntegerDigitsNoGrouping =
+    defaultOptions.copy(minimumIntegerDigits = 4u8, useGrouping = false)
+  if (
+    formatter.formatNumber(english, decimalFromI64(42i64), minimumFourIntegerDigits) != "0,042" ||
+      formatter.formatNumber(english, decimalFromI64(42i64), minimumFourIntegerDigitsNoGrouping) !=
+      "0042"
+  ) {
+    output.println(b"FAIL BasicFormatter minimumIntegerDigits")
+    return false
+  }
+
+  // minimumFractionDigits and maximumFractionDigits rounding
+  val minimumFractionTwo = defaultOptions.copy(minimumFractionDigits = 2u8)
+  val maximumFractionTwo =
+    defaultOptions.copy(maximumFractionDigits = 2u8, hasMaximumFractionDigits = true)
+  val maximumFractionZero =
+    defaultOptions.copy(maximumFractionDigits = 0u8, hasMaximumFractionDigits = true)
+  if (
+    formatter.formatNumber(english, decimalFromI64(1i64), minimumFractionTwo) != "1.00" ||
+      formatter.formatNumber(english, decimalValue(false, 1u64, 5u64, 1u8), minimumFractionTwo) !=
+      "1.50" ||
+      formatter.formatNumber(english, decimalValue(false, 1u64, 234u64, 3u8), maximumFractionTwo) !=
+      "1.23" ||
+      formatter.formatNumber(english, decimalValue(false, 1u64, 235u64, 3u8), maximumFractionTwo) !=
+      "1.24" ||
+      formatter.formatNumber(english, decimalValue(false, 0u64, 999u64, 3u8), maximumFractionTwo) !=
+      "1.00" ||
+      formatter.formatNumber(
+        english,
+        decimalValue(false, 9u64, 999u64, 3u8),
+        maximumFractionZero,
+      ) != "10" ||
+      formatter.formatNumber(english, decimalValue(true, 0u64, 1u64, 3u8), maximumFractionTwo) !=
+      "0.00"
+  ) {
+    output.println(b"FAIL BasicFormatter frac digits & rounding")
+    return false
+  }
+
+  // Currency Symbol, Code, Name
+  val dollarSymbol = defaultOptions.copy(style = NumberStyle.Currency, currency = "USD")
+  val euroSymbol = defaultOptions.copy(style = NumberStyle.Currency, currency = "EUR")
+  val poundSymbol = defaultOptions.copy(style = NumberStyle.Currency, currency = "GBP")
+  val yenSymbol = defaultOptions.copy(style = NumberStyle.Currency, currency = "JPY")
+  val francSymbol = defaultOptions.copy(style = NumberStyle.Currency, currency = "CHF")
+  val dollarCode = dollarSymbol.copy(currencyDisplay = CurrencyDisplay.Code)
+  val euroName = euroSymbol.copy(currencyDisplay = CurrencyDisplay.Name)
+  val amount = decimalValue(false, 1234u64, 50u64, 2u8)
+  val negativeAmount = decimalValue(true, 1234u64, 50u64, 2u8)
+  if (
+    formatter.formatNumber(english, amount, dollarSymbol) != "\$1,234.50" ||
+      formatter.formatNumber(english, negativeAmount, dollarSymbol) != "-\$1,234.50" ||
+      formatter.formatNumber(english, decimalValue(false, 99u64, 95u64, 2u8), euroSymbol) !=
+      "€99.95" ||
+      formatter.formatNumber(english, decimalFromI64(10i64), poundSymbol) != "£10" ||
+      formatter.formatNumber(english, decimalFromI64(1000i64), yenSymbol) != "¥1,000" ||
+      formatter.formatNumber(english, decimalValue(false, 50u64, 0u64, 2u8), francSymbol) !=
+      "CHF 50.00" ||
+      formatter.formatNumber(english, amount, dollarCode) != "USD 1,234.50" ||
+      formatter.formatNumber(english, negativeAmount, dollarCode) != "-USD 1,234.50" ||
+      formatter.formatNumber(english, decimalValue(false, 42u64, 0u64, 2u8), euroName) !=
+      "EUR 42.00"
+  ) {
+    output.println(b"FAIL BasicFormatter currency")
+    return false
+  }
+
+  // Percent including U64.MAX * 100 without overflow
+  val percentOptions = defaultOptions.copy(style = NumberStyle.Percent)
+  val percentRoundZero =
+    percentOptions.copy(maximumFractionDigits = 0u8, hasMaximumFractionDigits = true)
+  if (
+    formatter.formatNumber(english, decimalValue(false, 0u64, 25u64, 2u8), percentOptions) !=
+      "25%" ||
+      formatter.formatNumber(english, decimalValue(false, 0u64, 5u64, 1u8), percentOptions) !=
+      "50%" ||
+      formatter.formatNumber(english, decimalFromI64(1i64), percentOptions) != "100%" ||
+      formatter.formatNumber(english, decimalValue(false, 0u64, 125u64, 3u8), percentOptions) !=
+      "12.5%" ||
+      formatter.formatNumber(english, decimalValue(false, 0u64, 125u64, 3u8), percentRoundZero) !=
+      "13%" ||
+      formatter.formatNumber(english, decimalFromU64(maximumU64), percentOptions) !=
+      "1,844,674,407,370,955,161,500%"
+  ) {
+    output.println(b"FAIL BasicFormatter percent")
+    return false
+  }
+
+  // Custom separators: space grouping + comma decimal
+  val europeanFormatter = BasicFormatter(" ", ",")
+  if (
+    europeanFormatter.formatNumber(
+      "fr",
+      decimalValue(false, 1234567u64, 89u64, 2u8),
+      defaultOptions,
+    ) != "1 234 567,89"
+  ) {
+    output.println(b"FAIL BasicFormatter custom separators")
+    return false
+  }
+  true
+}
+
+fun testBasicFormatDateTime(output: &mut Out): Bool {
+  val formatter = basicFormatter()
+  val english = "en"
+  val sampleDateTime = DateTimeValue(2026i32, 4u8, 15u8, 14u8, 30u8, 5u8, 0i16)
+  val defaultOptions = defaultDateTimeFormatOptions()
+
+  // Default ISO date
+  if (formatter.formatDateTime(english, sampleDateTime, defaultOptions) != "2026-04-15") {
+    output.println(b"FAIL formatDateTime default")
+    return false
+  }
+
+  // dateStyle & timeStyle combinations
+  val dateShort = defaultOptions.copy(dateStyle = DateTimeStyle.Short)
+  val timeShort = defaultOptions.copy(timeStyle = DateTimeStyle.Short)
+  val timeMedium = defaultOptions.copy(timeStyle = DateTimeStyle.Medium)
+  val timeLong = defaultOptions.copy(timeStyle = DateTimeStyle.Long)
+  val dateMediumTimeShort =
+    defaultOptions.copy(dateStyle = DateTimeStyle.Medium, timeStyle = DateTimeStyle.Short)
+  if (
+    formatter.formatDateTime(english, sampleDateTime, dateShort) != "2026-04-15" ||
+      formatter.formatDateTime(english, sampleDateTime, timeShort) != "14:30" ||
+      formatter.formatDateTime(english, sampleDateTime, timeMedium) != "14:30:05" ||
+      formatter.formatDateTime(english, sampleDateTime, timeLong) != "14:30:05Z" ||
+      formatter.formatDateTime(english, sampleDateTime, dateMediumTimeShort) != "2026-04-15 14:30"
+  ) {
+    output.println(b"FAIL formatDateTime styles")
+    return false
+  }
+
+  // hour12: midnight, morning, noon, afternoon, late evening
+  val twelveHourShort =
+    defaultOptions.copy(timeStyle = DateTimeStyle.Short, hour12 = true, hasHour12 = true)
+  val twelveHourLong =
+    defaultOptions.copy(timeStyle = DateTimeStyle.Long, hour12 = true, hasHour12 = true)
+  val midnight = DateTimeValue(2026i32, 4u8, 15u8, 0u8, 5u8, 0u8, 0i16)
+  val noon = DateTimeValue(2026i32, 4u8, 15u8, 12u8, 0u8, 0u8, 0i16)
+  val afternoonPlusEight = DateTimeValue(2026i32, 4u8, 15u8, 14u8, 30u8, 5u8, 480i16)
+  if (
+    formatter.formatDateTime(english, midnight, twelveHourShort) != "12:05 AM" ||
+      formatter.formatDateTime(english, noon, twelveHourShort) != "12:00 PM" ||
+      formatter.formatDateTime(english, sampleDateTime, twelveHourShort) != "2:30 PM" ||
+      formatter.formatDateTime(english, afternoonPlusEight, twelveHourLong) !=
+      "2:30:05 PM +08:00"
+  ) {
+    output.println(b"FAIL formatDateTime hour12")
+    return false
+  }
+
+  // UTC offsets: positive, negative, half-hour, zero
+  val positiveOffset = DateTimeValue(2026i32, 4u8, 15u8, 14u8, 30u8, 5u8, 330i16)
+  val negativeOffset = DateTimeValue(2026i32, 4u8, 15u8, 14u8, 30u8, 5u8, -300i16)
+  val timeZoneOnly = defaultOptions.copy(timeZoneName = TextWidth.Short)
+  if (
+    formatter.formatDateTime(english, positiveOffset, timeLong) != "14:30:05+05:30" ||
+      formatter.formatDateTime(english, negativeOffset, timeLong) != "14:30:05-05:00" ||
+      formatter.formatDateTime(english, sampleDateTime, timeZoneOnly) != "Z" ||
+      formatter.formatDateTime(english, positiveOffset, timeZoneOnly) != "+05:30" ||
+      formatter.formatDateTime(english, negativeOffset, timeZoneOnly) != "-05:00"
+  ) {
+    output.println(b"FAIL formatDateTime UTC offsets")
+    return false
+  }
+
+  // Component options (year/month/day/weekday/era/hour/minute/second)
+  val twoDigitDate = defaultOptions.copy(
+    year = NumericStyle.TwoDigit,
+    month = MonthStyle.TwoDigit,
+    day = NumericStyle.TwoDigit,
+  )
+  val shortMonthDate = defaultOptions.copy(
+    year = NumericStyle.Numeric,
+    month = MonthStyle.Short,
+    day = NumericStyle.Numeric,
+  )
+  val weekdayDate = defaultOptions.copy(
+    weekday = TextWidth.Short,
+    year = NumericStyle.Numeric,
+    month = MonthStyle.Long,
+    day = NumericStyle.Numeric,
+  )
+  val eraDate = defaultOptions.copy(year = NumericStyle.Numeric, era = TextWidth.Short)
+  val ancient = DateTimeValue(-44i32, 3u8, 15u8, 12u8, 0u8, 0u8, 0i16)
+  if (
+    formatter.formatDateTime(english, sampleDateTime, twoDigitDate) != "26-04-15" ||
+      formatter.formatDateTime(english, sampleDateTime, shortMonthDate) != "2026 Apr 15" ||
+      formatter.formatDateTime(english, sampleDateTime, weekdayDate) != "Wed, 2026 April 15" ||
+      formatter.formatDateTime(english, sampleDateTime, eraDate) != "2026 CE" ||
+      formatter.formatDateTime(english, ancient, eraDate) != "-0044 BCE"
+  ) {
+    output.println(b"FAIL formatDateTime components")
+    return false
+  }
+
+  // Out-of-range field clamping & extreme year safety (including I32.MIN + weekday)
+  val outOfBoundsHigh = DateTimeValue(2026i32, 99u8, 99u8, 99u8, 99u8, 99u8, 3000i16)
+  val outOfBoundsLow = DateTimeValue(-2147483647i32 - 1i32, 0u8, 0u8, 0u8, 0u8, 0u8, -3000i16)
+  val minimumYearMarch = DateTimeValue(-2147483647i32 - 1i32, 3u8, 15u8, 0u8, 0u8, 0u8, 0i16)
+  val fullBoth =
+    defaultOptions.copy(dateStyle = DateTimeStyle.Short, timeStyle = DateTimeStyle.Long)
+  if (
+    formatter.formatDateTime(english, outOfBoundsHigh, fullBoth) != "2026-12-31 23:59:59+23:59" ||
+      formatter.formatDateTime(english, outOfBoundsLow, fullBoth) !=
+      "-2147483648-01-01 00:00:00-23:59" ||
+      formatter.formatDateTime(english, outOfBoundsLow, weekdayDate) !=
+      "Tue, -2147483648 January 1" ||
+      formatter.formatDateTime(english, minimumYearMarch, weekdayDate) !=
+      "Sat, -2147483648 March 15"
+  ) {
+    output.println(b"FAIL formatDateTime clamping")
+    return false
+  }
+  true
+}
+
+fun testFormatterPolymorphism(output: &mut Out): Bool {
+  val basic = basicFormatter()
+  val host = MockHostFormatter("host")
+  val locale = "de-DE"
+  val amount = decimalValue(false, 1500u64, 25u64, 2u8)
+  val numberOptions =
+    defaultNumberFormatOptions().copy(style = NumberStyle.Currency, currency = "EUR")
+  val dateTime = DateTimeValue(2026i32, 4u8, 15u8, 14u8, 30u8, 0u8, 0i16)
+  val dateTimeOptions = defaultDateTimeFormatOptions().copy(
+    dateStyle = DateTimeStyle.Short,
+    timeStyle = DateTimeStyle.Short,
+    hour12 = true,
+    hasHour12 = true,
+  )
+
+  val basicOutput = renderBoth(basic, locale, amount, numberOptions, dateTime, dateTimeOptions)
+  val hostOutput = renderBoth(host, locale, amount, numberOptions, dateTime, dateTimeOptions)
+  if (
+    basicOutput != "€1,500.25 | 2026-04-15 2:30 PM" ||
+      hostOutput != "host:de-DE:num:1500:EUR | host:de-DE:dt:2026:12h"
+  ) {
+    output.println(b"FAIL formatter polymorphism")
+    return false
+  }
+  true
+}
+
+fun main(io: Io): U8 {
+  if (!testDecimalConstructors(io.out)) { return 1u8 }
+  if (!testPluralOperands(io.out)) { return 1u8 }
+  if (!testBasicFormatNumber(io.out)) { return 1u8 }
+  if (!testBasicFormatDateTime(io.out)) { return 1u8 }
+  if (!testFormatterPolymorphism(io.out)) { return 1u8 }
+  io.out.println(b"ok i18n format_test")
+  0u8
+}

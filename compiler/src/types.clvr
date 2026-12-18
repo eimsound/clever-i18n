@@ -1,0 +1,653 @@
+package i18n.compiler
+
+import i18n.*
+
+// Parameter types plus the inlined IR (expansion output) and validated IR (codegen input) arenas.
+
+@derive(Eq, Show)
+enum ParamType {
+  String,
+  I64,
+  U64,
+  Decimal,
+  DateTime,
+  Enum(val enumId: U64),
+}
+
+fun paramTypeDisplay(parameterType: ParamType): String = when (parameterType) {
+  ParamType.String -> "String"
+  ParamType.I64 -> "I64"
+  ParamType.U64 -> "U64"
+  ParamType.Decimal -> "Decimal"
+  ParamType.DateTime -> "DateTime"
+  is ParamType.Enum -> "Enum(#${parameterType.enumId})"
+}
+
+fun paramTypeClever(parameterType: ParamType, enums: &Buf<EnumDef>): String = when (parameterType) {
+  ParamType.String -> "&String"
+  ParamType.I64 -> "I64"
+  ParamType.U64 -> "U64"
+  ParamType.Decimal -> "&DecimalValue"
+  ParamType.DateTime -> "&DateTimeValue"
+  is ParamType.Enum -> enums[parameterType.enumId].name.share()
+}
+
+data EnumVariantDef(val ftlKey: String, val cleverName: String)
+
+data EnumDef(
+  val id: U64,
+  val name: String,
+  val sourceEntry: String,
+  val sourceParameter: String,
+  val variants: Buf<EnumVariantDef>,
+)
+
+data ParamDef(val name: String, val cleverName: String, val parameterType: ParamType)
+
+@derive(Eq, Ord, Show)
+enum ExactPluralNumber {
+  I64(val value: I64),
+  U64(val value: U64),
+  Decimal(val negative: Bool, val integerPart: U64, val fractionalDigits: U64, val scale: U8),
+}
+
+enum ValidatedNumberArg {
+  Param(val name: String),
+  Literal(val value: NumberValue),
+}
+
+data ValidatedExactBranch(val key: ExactPluralNumber, val patternIndex: U64)
+
+data ValidatedCategoryBranch(val category: PluralCategory, val patternIndex: U64)
+
+data ValidatedPluralSelect(
+  val parameterIndex: U64,
+  val parameterName: String,
+  val parameterCleverName: String,
+  val parameterType: ParamType,
+  val kind: PluralKind,
+  val ruleFunction: String,
+  val hasNumberOptions: Bool,
+  val numberOptions: NumberFormatOptions,
+  val exactBranches: Buf<ValidatedExactBranch>,
+  val categoryBranches: Buf<ValidatedCategoryBranch>,
+  val defaultPatternIndex: U64,
+)
+
+data ValidatedEnumBranch(
+  val variantIndex: U64,
+  val ftlKey: String,
+  val cleverVariantName: String,
+  val patternIndex: U64,
+)
+
+data ValidatedEnumSelect(
+  val parameterIndex: U64,
+  val parameterName: String,
+  val parameterCleverName: String,
+  val enumId: U64,
+  val branches: Buf<ValidatedEnumBranch>,
+  val defaultVariantIndex: U64,
+  val defaultPatternIndex: U64,
+)
+
+data ValidatedEnumTagBranch(val tag: U16, val patternIndex: U64)
+
+data ValidatedEnumTagSelect(
+  val parameterIndex: U64,
+  val parameterName: String,
+  val parameterCleverName: String,
+  val branches: Buf<ValidatedEnumTagBranch>,
+  val defaultPatternIndex: U64,
+)
+
+data ValidatedStringBranch(val key: String, val patternIndex: U64)
+
+data ValidatedStringSelect(
+  val parameterIndex: U64,
+  val parameterName: String,
+  val parameterCleverName: String,
+  val branches: Buf<ValidatedStringBranch>,
+  val defaultPatternIndex: U64,
+)
+
+enum ValidatedSelect {
+  Plural(val select: ValidatedPluralSelect),
+  Enum(val select: ValidatedEnumSelect),
+  EnumTag(val select: ValidatedEnumTagSelect),
+  StringMatch(val select: ValidatedStringSelect),
+}
+
+// Reserved `U16` discriminant passed into a generated enum-tag helper when a caller's variant has
+// no explicit match in the helper and must fall through to its `else` branch.
+internal const UNMATCHED_ENUM_TAG: U16 = 65535u16
+
+// Converts an enum variant index to a `U16` discriminant tag, trapping on overflow or if it would
+// collide with `UNMATCHED_ENUM_TAG`.
+internal fun checkedEnumTag(index: U64): U16 {
+  val tag = index.checkedU16()
+  val valid: Unit? = if (tag < UNMATCHED_ENUM_TAG) { Some(()) } else { null }
+  val _ = valid!!
+  tag
+}
+
+data EnumToTagPair(val variantName: String, val targetTag: U16)
+
+data TagToTagPair(val sourceTag: U16, val targetTag: U16)
+
+enum CallArgKind {
+  Direct,
+  EnumDiscriminant,
+  EnumToTagRemap(val enumId: U64, val pairs: Buf<EnumToTagPair>),
+  TagToTagRemap(val pairs: Buf<TagToTagPair>),
+}
+
+data ValidatedCallArg(val parameterIndex: U64, val kind: CallArgKind)
+
+data ValidatedMessageCall(
+  val targetKey: String,
+  val helperName: String,
+  val usesFormatter: Bool,
+  val isolate: Bool,
+  val arguments: Buf<ValidatedCallArg>,
+)
+
+enum ValidatedElement {
+  Text(val text: String),
+  VarRef(
+    val parameterIndex: U64,
+    val name: String,
+    val cleverName: String,
+    val parameterType: ParamType
+  ),
+  Select(val selectIndex: U64),
+  FormatNumber(val formatIndex: U64),
+  FormatDateTime(val formatIndex: U64),
+  MessageCall(val callIndex: U64),
+}
+
+// `NUMBER(...)` and `DATETIME(...)` calls. They live in the arena so that their options do not
+// widen every `ValidatedElement`.
+data ValidatedNumberFormat(val argument: ValidatedNumberArg, val options: NumberFormatOptions)
+
+data ValidatedDateTimeFormat(val parameter: String, val options: DateTimeFormatOptions)
+
+data ValidatedPattern(
+  val isStatic: Bool,
+  val staticText: String,
+  val elements: Buf<ValidatedElement>
+)
+
+data ValidatedArena(
+  val patterns: Buf<ValidatedPattern>,
+  val selects: Buf<ValidatedSelect>,
+  val numberFormats: Buf<ValidatedNumberFormat>,
+  val dateTimeFormats: Buf<ValidatedDateTimeFormat>,
+  val messageCalls: Buf<ValidatedMessageCall>,
+)
+
+fun validatedArenaNew(): ValidatedArena =
+  ValidatedArena(
+    Buf<ValidatedPattern>(),
+    Buf<ValidatedSelect>(),
+    Buf<ValidatedNumberFormat>(),
+    Buf<ValidatedDateTimeFormat>(),
+    Buf<ValidatedMessageCall>(),
+  )
+
+impl ValidatedArena {
+  fun addPattern(&mut this, pattern: ValidatedPattern): U64 {
+    val index = this.patterns.len
+    this.patterns.push(pattern)
+    index
+  }
+
+  fun addSelect(&mut this, select: ValidatedSelect): U64 {
+    val index = this.selects.len
+    this.selects.push(select)
+    index
+  }
+
+  fun addNumberFormat(&mut this, format: ValidatedNumberFormat): U64 {
+    val index = this.numberFormats.len
+    this.numberFormats.push(format)
+    index
+  }
+
+  fun addDateTimeFormat(&mut this, format: ValidatedDateTimeFormat): U64 {
+    val index = this.dateTimeFormats.len
+    this.dateTimeFormats.push(format)
+    index
+  }
+
+  fun addMessageCall(&mut this, call: ValidatedMessageCall): U64 {
+    val index = this.messageCalls.len
+    this.messageCalls.push(call)
+    index
+  }
+
+  fun clear(&mut this) {
+    this.patterns.truncate(0u64)
+    this.selects.truncate(0u64)
+    this.numberFormats.truncate(0u64)
+    this.dateTimeFormats.truncate(0u64)
+    this.messageCalls.truncate(0u64)
+  }
+}
+
+private partial fun validatedSelectUsesFormatter(
+  validatedArena: &ValidatedArena,
+  select: &ValidatedSelect,
+): Bool =
+  when (select) {
+    is ValidatedSelect.Plural -> {
+      for (i in 0u64 until select.select.exactBranches.len) {
+        if (patternUsesFormatter(validatedArena, select.select.exactBranches[i].patternIndex)) {
+          return true
+        }
+      }
+      for (i in 0u64 until select.select.categoryBranches.len) {
+        if (patternUsesFormatter(validatedArena, select.select.categoryBranches[i].patternIndex)) {
+          return true
+        }
+      }
+      patternUsesFormatter(validatedArena, select.select.defaultPatternIndex)
+    }
+    is ValidatedSelect.Enum -> {
+      for (i in 0u64 until select.select.branches.len) {
+        if (patternUsesFormatter(validatedArena, select.select.branches[i].patternIndex)) {
+          return true
+        }
+      }
+      patternUsesFormatter(validatedArena, select.select.defaultPatternIndex)
+    }
+    is ValidatedSelect.EnumTag -> {
+      for (i in 0u64 until select.select.branches.len) {
+        if (patternUsesFormatter(validatedArena, select.select.branches[i].patternIndex)) {
+          return true
+        }
+      }
+      patternUsesFormatter(validatedArena, select.select.defaultPatternIndex)
+    }
+    is ValidatedSelect.StringMatch -> {
+      for (i in 0u64 until select.select.branches.len) {
+        if (patternUsesFormatter(validatedArena, select.select.branches[i].patternIndex)) {
+          return true
+        }
+      }
+      patternUsesFormatter(validatedArena, select.select.defaultPatternIndex)
+    }
+  }
+
+private partial fun validatedElemUsesFormatter(
+  validatedArena: &ValidatedArena,
+  element: &ValidatedElement,
+): Bool =
+  when (element) {
+    is ValidatedElement.Text -> false
+    is ValidatedElement.VarRef -> false
+    is ValidatedElement.FormatNumber -> true
+    is ValidatedElement.FormatDateTime -> true
+    is ValidatedElement.MessageCall -> validatedArena.messageCalls[element.callIndex].usesFormatter
+    is ValidatedElement.Select ->
+      validatedSelectUsesFormatter(validatedArena, validatedArena.selects[element.selectIndex])
+  }
+
+partial fun patternUsesFormatter(validatedArena: &ValidatedArena, patternIndex: U64): Bool {
+  if (validatedArena.patterns[patternIndex].isStatic) { return false }
+  val elements = validatedArena.patterns[patternIndex].elements.share()
+  for (i in 0u64 until elements.len) {
+    if (validatedElemUsesFormatter(validatedArena, elements[i])) { return true }
+  }
+  false
+}
+
+// ---- Inlined IR arena (output of term/message expansion, input to type inference) ----
+
+enum InlinedNumberArg {
+  VarRef(val name: String, val span: SourceSpan),
+  Literal(val value: NumberValue, val span: SourceSpan),
+}
+
+internal fun cloneInlinedNumArg(argument: &InlinedNumberArg): InlinedNumberArg = when (argument) {
+  is InlinedNumberArg.VarRef -> InlinedNumberArg.VarRef(argument.name.share(), argument.span)
+  is InlinedNumberArg.Literal -> InlinedNumberArg.Literal(argument.value, argument.span)
+}
+
+data InlinedVariant(
+  val key: RawVariantKey,
+  val patternIndex: U64,
+  val isDefault: Bool,
+  val span: SourceSpan,
+)
+
+data InlinedSelect(
+  val selectorName: String,
+  val selectorSpan: SourceSpan,
+  val language: String,
+  val hasNumberOptions: Bool,
+  val numberOptions: NumberFormatOptions,
+  val variants: ArenaRange,
+  val span: SourceSpan,
+)
+
+data InlinedMessageRef(
+  val targetKey: String,
+  val targetLocaleIndex: U64,
+  val targetPatternIndex: U64,
+  val isolate: Bool,
+  val span: SourceSpan,
+)
+
+enum InlinedElement {
+  Text(val start: U64, val end: U64), // bytes of the arena's `text`
+  VarRef(val name: String, val span: SourceSpan),
+  Select(val selectIndex: U64),
+  FormatNumber(val formatIndex: U64),
+  FormatDateTime(val formatIndex: U64),
+  MessageRef(val referenceIndex: U64),
+}
+
+// `NUMBER(...)` and `DATETIME(...)` calls, kept in the arena like their validated counterparts.
+data InlinedNumberFormat(
+  val argument: InlinedNumberArg,
+  val options: NumberFormatOptions,
+  val span: SourceSpan,
+)
+
+data InlinedDateTimeFormat(
+  val parameterName: String,
+  val parameterSpan: SourceSpan,
+  val options: DateTimeFormatOptions,
+  val span: SourceSpan,
+)
+
+data InlinedPattern(val elements: ArenaRange, val span: SourceSpan)
+
+// Text at least this long is stored once in the arena however many elements hold it, as when a
+// long term is referenced by many messages. Shorter text is cheaper to copy than to look up.
+const DEDUP_MIN_TEXT: U64 = 64u64
+
+// Hash of text to deduplicate, taken 8 bytes at a time.
+fun longTextHash(text: &Bytes): U64 {
+  var hash = text.len *% 0x9E3779B97F4A7C15u64
+  var i = 0u64
+  while (i + 8u64 <= text.len) decreases (text.len - i) {
+    hash = (hash ^ text.loadLe64(i)) *% 0x9E3779B97F4A7C15u64
+    hash = hash ^ (hash >> 29u64)
+    i = i + 8u64
+  }
+  for (j in i until text.len) {
+    hash = (hash ^ text[j].toU64()) *% 0x100000001b3u64
+  }
+  hash ^ (hash >> 32u64)
+}
+
+private fun bytesEqual(left: &Bytes, right: &Bytes): Bool = left == right
+
+private fun arenaTextEquals(inlinedArena: &InlinedArena, range: ArenaRange, text: &Bytes): Bool =
+  range.end - range.start == text.len &&
+  bytesEqual(inlinedArena.text.sub(range.start, range.end - range.start), text)
+
+// Where the arena already holds `text`, if it is long enough to be shared.
+private fun findSharedText(inlinedArena: &InlinedArena, text: &Bytes, hash: U64): ArenaRange? {
+  if (text.len < DEDUP_MIN_TEXT) { return null }
+  val hit = hashRangeGet(inlinedArena.textIndex, hash) ?: return null
+  // A hash collision is told apart byte by byte.
+  if (arenaTextEquals(inlinedArena, hit, text)) { Some(hit) } else { null }
+}
+
+private fun singleInlinedTextRange(element: &InlinedElement): ArenaRange? = when (element) {
+  is InlinedElement.Text -> Some(ArenaRange(element.start, element.end))
+  else -> null
+}
+
+// Removes the index entry of the arena text `range`, the last in it, which it is about to stop
+// holding. Usually that text is the last appended, whose hash is known.
+private fun forgetIndexedText(inlinedArena: &mut InlinedArena, range: ArenaRange) {
+  val lastStartOption = inlinedArena.lastAppendStart
+  when (lastStartOption) {
+    is Some -> {
+      if (range.start == lastStartOption.value) {
+        if (inlinedArena.lastAppendIndexed && range.end - range.start >= DEDUP_MIN_TEXT) {
+          hashRangeForget(inlinedArena.textIndex, inlinedArena.lastAppendHash, range)
+        }
+        inlinedArena.lastAppendStart = null
+        inlinedArena.lastAppendIndexed = false
+        inlinedArena.lastAppendHash = 0u64
+        return
+      }
+    }
+    None -> {}
+  }
+  if (range.end - range.start < DEDUP_MIN_TEXT) { return }
+  val hash = longTextHash(inlinedArena.text.sub(range.start, range.end - range.start))
+  hashRangeForget(inlinedArena.textIndex, hash, range)
+}
+
+// Holds the whole project at once. All patterns share one list of elements, all selects one of
+// variants, and all text elements one of bytes, since most have so few that the overhead of a list
+// of their own would dominate. Message references point to memoized patterns in `patterns`, so the
+// arena forms a linear-size DAG rather than an exponentially expanded tree.
+data InlinedArena(
+  val text: Buf<U8>,
+  val elements: Buf<InlinedElement>,
+  val variants: Buf<InlinedVariant>,
+  val patterns: Buf<InlinedPattern>,
+  val isReferencedPattern: Buf<Bool>,
+  val selects: Buf<InlinedSelect>,
+  val numberFormats: Buf<InlinedNumberFormat>,
+  val dateTimeFormats: Buf<InlinedDateTimeFormat>,
+  val messageReferences: Buf<InlinedMessageRef>,
+  // Long text deduplication (see `InlinedArena.appendText`): where the arena's text holds each long
+  // text, by hash, and the end of the last text that more than one element may refer to.
+  val textIndex: HashRangeIndex,
+  val textShareFloor: U64,
+  // The last text appended: where it starts, whether it is in `textIndex`, and under what hash.
+  val lastAppendStart: U64?,
+  val lastAppendIndexed: Bool,
+  val lastAppendHash: U64,
+)
+
+fun inlinedArenaNew(): InlinedArena =
+  InlinedArena(
+    Bytes(),
+    Buf<InlinedElement>(),
+    Buf<InlinedVariant>(),
+    Buf<InlinedPattern>(),
+    Buf<Bool>(),
+    Buf<InlinedSelect>(),
+    Buf<InlinedNumberFormat>(),
+    Buf<InlinedDateTimeFormat>(),
+    Buf<InlinedMessageRef>(),
+    hashRangeIndexNew(),
+    0u64,
+    null,
+    false,
+    0u64,
+  )
+
+impl InlinedArena {
+  // Stores `text` in the arena (or returns the byte range of equal long text already stored when
+  // `shareText` is true), maintaining internal deduplication and truncation invariants.
+  fun appendText(&mut this, text: &Bytes, shareText: Bool): ArenaRange {
+    val indexed = shareText && text.len >= DEDUP_MIN_TEXT
+    val hash = if (indexed) { longTextHash(text) } else { 0u64 }
+    val sharedOption = if (indexed) { findSharedText(this, text, hash) } else { null }
+    when (sharedOption) {
+      is Some -> {
+        // Text that more than one element refers to must never be truncated by `freeLastPattern`.
+        val range = sharedOption.value
+        if (range.end > this.textShareFloor) { this.textShareFloor = range.end }
+        range
+      }
+      None -> {
+        val start = this.text.len
+        this.text.append(text)
+        val end = this.text.len
+        if (indexed) {
+          hashRangeSet(this.textIndex, hash, ArenaRange(start, end))
+        }
+        this.lastAppendStart = Some(start)
+        this.lastAppendIndexed = indexed
+        this.lastAppendHash = hash
+        ArenaRange(start, end)
+      }
+    }
+  }
+
+  // Frees the most recently added pattern (`patternIndex`) after its elements have been spliced
+  // elsewhere, reclaiming its trailing unshared text and index entry if possible.
+  fun freeLastPattern(&mut this, patternIndex: U64) {
+    val isLast: Unit? =
+      if (this.patterns.len > 0u64 && patternIndex == this.patterns.len - 1u64) {
+        Some(())
+      } else {
+        null
+      }
+    val _ = isLast!!
+    val source = this.patterns[patternIndex].elements
+    // The text of a pattern that is just one text element is freed too when it is the last in the
+    // arena and nothing else can refer to it. Every element refers to a whole text, either one it
+    // appended itself or one found by `appendText`, which raises `textShareFloor` to its end. So
+    // text starting at or above the floor was appended by this pattern's own `appendText`, the last
+    // thing expanding it did, and only this element refers to it. Its index entry goes with it, so
+    // no later `appendText` can find it.
+    if (source.end - source.start == 1u64) {
+      val onlyOption = singleInlinedTextRange(this.elements[source.start])
+      when (onlyOption) {
+        is Some -> {
+          val only = onlyOption.value
+          if (only.end == this.text.len && only.start >= this.textShareFloor) {
+            forgetIndexedText(this, only)
+            this.text.truncate(only.start)
+          }
+        }
+        None -> {}
+      }
+    }
+    this.elements.truncate(source.start)
+    this.patterns.truncate(patternIndex)
+    this.isReferencedPattern.truncate(patternIndex)
+  }
+
+  fun addPattern(&mut this, elements: &Buf<InlinedElement>, span: SourceSpan): U64 {
+    val start = this.elements.len
+    this.elements.append(elements)
+    val index = this.patterns.len
+    this.patterns.push(
+      InlinedPattern(ArenaRange(start, this.elements.len), span),
+    )
+    this.isReferencedPattern.push(false)
+    index
+  }
+
+  fun addVariants(&mut this, variants: &Buf<InlinedVariant>): ArenaRange {
+    val start = this.variants.len
+    this.variants.append(variants)
+    ArenaRange(start, this.variants.len)
+  }
+
+  fun addSelect(&mut this, select: InlinedSelect): U64 {
+    val index = this.selects.len
+    this.selects.push(select)
+    index
+  }
+
+  fun addNumberFormat(&mut this, format: InlinedNumberFormat): U64 {
+    val index = this.numberFormats.len
+    this.numberFormats.push(format)
+    index
+  }
+
+  fun addDateTimeFormat(&mut this, format: InlinedDateTimeFormat): U64 {
+    val index = this.dateTimeFormats.len
+    this.dateTimeFormats.push(format)
+    index
+  }
+
+  fun addMessageRef(&mut this, reference: InlinedMessageRef): U64 {
+    val targetPattern = reference.targetPatternIndex
+    if (targetPattern < this.isReferencedPattern.len) {
+      this.isReferencedPattern[targetPattern] = true
+    }
+    val index = this.messageReferences.len
+    this.messageReferences.push(reference)
+    index
+  }
+}
+
+// Seeds an entry in an `InlinedArena`'s text deduplication index (package-internal, used by unit
+// tests to exercise hash-collision paths).
+internal fun seedTextIndexEntry(inlinedArena: &mut InlinedArena, hash: U64, range: ArenaRange) {
+  hashRangeSet(inlinedArena.textIndex, hash, range)
+}
+
+@derive(Eq, Show)
+enum SelectStructure: U8 {
+  Plural = 0,
+  DefaultOnly = 1,
+  Discrete = 2,
+}
+
+fun classifySelectStructure(inlinedArena: &InlinedArena, select: &InlinedSelect): SelectStructure {
+  if (select.hasNumberOptions) { return SelectStructure.Plural }
+  var hasNumber = false
+  var hasNonOtherPluralKeyword = false
+  var hasNonPluralIdentifier = false
+  for (i in select.variants.start until select.variants.end) {
+    val key = cloneRawVariantKey(inlinedArena.variants[i].key)
+    when (key) {
+      is RawVariantKey.Number -> { hasNumber = true }
+      is RawVariantKey.Identifier -> {
+        val identifier = key.name.share()
+        if (identifier == "other") {
+          // neutral
+        } else if (isPluralKeyword(identifier)) {
+          hasNonOtherPluralKeyword = true
+        } else {
+          hasNonPluralIdentifier = true
+        }
+      }
+    }
+  }
+  if (hasNumber || (!hasNonPluralIdentifier && hasNonOtherPluralKeyword)) {
+    SelectStructure.Plural
+  } else if (hasNonPluralIdentifier) {
+    SelectStructure.Discrete
+  } else {
+    SelectStructure.DefaultOnly
+  }
+}
+
+data VariantLookupEntry(val ftlKey: String, val variantIndex: U64, val cleverName: String)
+
+enum ParamResolution {
+  String,
+  DateTime,
+  Plural(val parameterType: ParamType, val kind: PluralKind),
+  Enum(val enumId: U64, val lookup: Buf<VariantLookupEntry>),
+  EnumTag(val keys: Buf<String>),
+  Poisoned,
+}
+
+data EntryLocaleInput(
+  val canonicalLocale: String,
+  val hasFile: Bool,
+  val file: String,
+  val entrySpan: SourceSpan,
+  val patternIndex: U64,
+  val annotations: MessageAnnotations,
+)
+
+data LocaleValidatedPat(
+  val canonicalLocale: String,
+  val patternIndex: U64,
+  val inlinedPatternIndex: U64,
+)
+
+data TypedEntryOutput(
+  val parameters: Buf<ParamDef>,
+  val resolutions: Buf<ParamResolution>,
+  val patternsByLocale: Buf<LocaleValidatedPat>,
+)

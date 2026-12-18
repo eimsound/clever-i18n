@@ -1,0 +1,262 @@
+package i18n.compiler
+
+import i18n.*
+
+// Project config, validated project model, and config / locale validation.
+
+@derive(Eq, Show)
+enum MissingKeyPolicy: U8 {
+  Error = 0,
+  Fallback = 1,
+}
+
+data ProjectConfig(
+  val useIsolating: Bool,
+  val missingKeyPolicy: MissingKeyPolicy,
+  val hasPackage: Bool,
+  val packageName: String,
+  val localeEnum: String,
+  val hasConfigurationPath: Bool,
+  val configurationPath: String,
+)
+
+data ValidatedLocale(
+  val tag: String,
+  val locale: Locale,
+  val cleverVariant: String,
+  val direction: TextDirection,
+  val cardinalFunction: String,
+  val ordinalFunction: String,
+  val fallbackChainVariants: Buf<String>,
+)
+
+data ValidatedEntryImpl(
+  val canonicalLocale: String,
+  val sourceLocale: String,
+  val isFallback: Bool,
+  val patternIndex: U64,
+)
+
+data ValidatedEntry(
+  val ftlKey: String,
+  val messageId: String,
+  val hasAttribute: Bool,
+  val attributeId: String,
+  val cleverMethodName: String,
+  val parameters: Buf<ParamDef>,
+  val usesFormatter: Bool,
+  val implementations: Buf<ValidatedEntryImpl>,
+)
+
+data ValidatedProject(
+  val configuration: ProjectConfig,
+  val locales: Buf<ValidatedLocale>,
+  val defaultLocaleIndex: U64,
+  val enums: Buf<EnumDef>,
+  val entryCount: U64,
+  val entries: Buf<ValidatedEntry>,
+  val validatedArena: ValidatedArena,
+)
+
+fun entryIsAllStaticText(entry: &ValidatedEntry, validatedArena: &ValidatedArena): Bool {
+  if (entry.parameters.len > 0u64 || entry.usesFormatter) { return false }
+  for (i in 0u64 until entry.implementations.len) {
+    if (!validatedArena.patterns[entry.implementations[i].patternIndex].isStatic) { return false }
+  }
+  true
+}
+
+fun entryFindImplIdx(entry: &ValidatedEntry, canonicalTag: &String): U64? {
+  for (i in 0u64 until entry.implementations.len) {
+    if (entry.implementations[i].canonicalLocale == canonicalTag) { return Some(i) }
+  }
+  null
+}
+
+fun entryFindParamIdx(entry: &ValidatedEntry, name: &String): U64? {
+  for (i in 0u64 until entry.parameters.len) {
+    if (entry.parameters[i].name == name) { return Some(i) }
+  }
+  null
+}
+
+fun cloneValidatedEntry(entry: &ValidatedEntry): ValidatedEntry = ValidatedEntry(
+  entry.ftlKey.share(),
+  entry.messageId.share(),
+  entry.hasAttribute,
+  entry.attributeId.share(),
+  entry.cleverMethodName.share(),
+  entry.parameters.share(),
+  entry.usesFormatter,
+  entry.implementations.share(),
+)
+
+// Shared helper call slot mapping a validated pattern index to a `ValidatedMessageCall` index.
+data SharedCallSlot(val patternIndex: U64, val callIndex: U64)
+
+// Single source of truth for per-entry majority-pattern folding across locales.
+data EntryPatternFold(
+  val patternByLocale: Buf<U64>,
+  val defaultFoldPatternIndex: U64,
+  val defaultFoldCount: U64,
+)
+
+fun computeEntryPatternFold(
+  entry: &ValidatedEntry,
+  locales: &Buf<ValidatedLocale>,
+): EntryPatternFold {
+  var patternByLocale = Buf<U64>.withCapacity(locales.len)
+  for (i in 0u64 until locales.len) {
+    val implementationIndex = entryFindImplIdx(entry, locales[i].tag)!!
+    patternByLocale.push(entry.implementations[implementationIndex].patternIndex)
+  }
+
+  var defaultFoldPatternIndex = patternByLocale[0u64]
+  var defaultFoldCount = 0u64
+  for (i in 0u64 until patternByLocale.len) {
+    val candidate = patternByLocale[i]
+    var count = 0u64
+    for (j in 0u64 until patternByLocale.len) {
+      if (patternByLocale[j] == candidate) { count = count + 1u64 }
+    }
+    if (count > defaultFoldCount) {
+      defaultFoldCount = count
+      defaultFoldPatternIndex = candidate
+    }
+  }
+  EntryPatternFold(patternByLocale, defaultFoldPatternIndex, defaultFoldCount)
+}
+
+private fun pushPackageNameDiag(
+  configuration: &ProjectConfig,
+  packageName: &String,
+  error: &PackageNameError,
+  diagnostics: &mut Diagnostics,
+) {
+  when (error) {
+    PackageNameError.Empty -> diagnostics.push(
+      diagError(
+        DiagCode.E5002,
+        "`codegen.package` `$packageName` contains invalid or reserved CleverLang identifier segment ``",
+      ).withOptFile(configuration.hasConfigurationPath, configuration.configurationPath.share()),
+    )
+    is PackageNameError.InvalidSegment -> diagnostics.push(
+      diagError(
+        DiagCode.E5002,
+        "`codegen.package` `$packageName` contains invalid or reserved CleverLang identifier segment `${error.segment}`",
+      ).withOptFile(configuration.hasConfigurationPath, configuration.configurationPath.share()),
+    )
+    PackageNameError.ReservedSelfPrefix -> diagnostics.push(
+      diagError(
+        DiagCode.E5002,
+        "`codegen.package` `$packageName` cannot start with reserved CleverLang 0.2.0 package prefix `self`",
+      )
+        .withOptFile(configuration.hasConfigurationPath, configuration.configurationPath.share())
+        .withHelp(
+          "choose a package prefix other than `self` (`self` is reserved for `import self.<mod>`)",
+        ),
+    )
+  }
+}
+
+// ---- Config & Locale Validation ----
+
+internal fun validateCodegenConfig(
+  configuration: &ProjectConfig,
+  usedTypeNames: &mut Map<String, U64>,
+  usedTypeOwners: &mut Buf<String>,
+  diagnostics: &mut Diagnostics,
+) {
+  val localeEnum = configuration.localeEnum.share()
+  if (
+    !isValidCleverTypeIdent(localeEnum) ||
+      isCleverKeyword(localeEnum) ||
+      isReservedTypeName(localeEnum)
+  ) {
+    diagnostics.push(
+      diagError(
+        DiagCode.E5002,
+        "`codegen.locale_enum` value `$localeEnum` is not a valid non-reserved CleverLang type identifier",
+      )
+        .withOptFile(configuration.hasConfigurationPath, configuration.configurationPath.share())
+        .withHelp("use a PascalCase identifier such as `AppLocale`"),
+    )
+  } else {
+    usedTypeNames.set(localeEnum, usedTypeOwners.len)
+    usedTypeOwners.push("codegen.locale_enum")
+  }
+
+  if (configuration.hasPackage) {
+    val packageName = configuration.packageName.share()
+    val packageResult = checkPackageName(packageName)
+    when (packageResult) {
+      is Ok -> {}
+      is Err -> pushPackageNameDiag(configuration, packageName, packageResult.error, diagnostics)
+    }
+  }
+}
+
+internal fun buildValidatedLocales(
+  graph: &LocaleGraph,
+  hasConfigurationPath: Bool,
+  configurationPath: &String,
+  diagnostics: &mut Diagnostics,
+): Buf<ValidatedLocale> {
+  var seenVariantIndex = Map<String, U64>()
+  var seenVariantTags = Buf<String>()
+  var variantNames = Buf<String>()
+
+  for (localeIndex in 0u64 until graph.locales.len) {
+    val canonical = graph.canonicalTags[localeIndex].share()
+    val cleverVariant = toPascalCase(canonical)
+    if (!isValidCleverTypeIdent(cleverVariant) || isCleverKeyword(cleverVariant)) {
+      diagnostics.push(
+        diagError(
+          DiagCode.E5002,
+          "locale `$canonical` maps to invalid or reserved CleverLang enum variant `$cleverVariant`",
+        ).withOptFile(hasConfigurationPath, configurationPath.share()),
+      )
+    } else {
+      val previousOption = seenVariantIndex.get(cleverVariant)
+      when (previousOption) {
+        is Some -> {
+          val previousTag = seenVariantTags[previousOption.value].share()
+          diagnostics.push(
+            diagError(
+              DiagCode.E5001,
+              "locale `$canonical` collides with `$previousTag` (both map to CleverLang enum variant `$cleverVariant`)",
+            ).withOptFile(hasConfigurationPath, configurationPath.share()),
+          )
+        }
+        None -> {
+          seenVariantIndex.set(cleverVariant.share(), seenVariantTags.len)
+          seenVariantTags.push(canonical.share())
+        }
+      }
+    }
+    variantNames.push(cleverVariant)
+  }
+
+  var validated = Buf<ValidatedLocale>()
+  for (localeIndex in 0u64 until graph.locales.len) {
+    val canonical = graph.canonicalTags[localeIndex].share()
+    val locale = cloneLocale(graph.locales[localeIndex])
+    val chainIndices = graph.fallbackChains[localeIndex].share()
+    var chainVariants = Buf<String>()
+    for (k in 0u64 until chainIndices.len) {
+      chainVariants.push(variantNames[chainIndices[k]].share())
+    }
+    validated.push(
+      ValidatedLocale(
+        canonical,
+        cloneLocale(locale),
+        variantNames[localeIndex].share(),
+        locale.direction(),
+        cardinalRuleFn(locale.language),
+        ordinalRuleFn(locale.language),
+        chainVariants,
+      ),
+    )
+  }
+  validated
+}

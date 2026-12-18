@@ -1,0 +1,368 @@
+# clever.lock (SPEC-v3 §8.4): the trust surface of every dependency this package
+# uses. Written by `clever lock --accept`; `clever build` fails when it differs.
+version 1
+toolchain clever sha256:6eb685621adf5217012d43130a6d6f99041d962960ed78933a0d23698177bbef
+dep i18n
+  def Eq.eq<i18n::CurrencyDisplay> fun code=sha256:fb0ecf8f5e3ed9cbe2f7b0affc223dc504516a1b9d688b21f11bfdd81680bccd spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&i18n::CurrencyDisplay, &i18n::CurrencyDisplay): Bool
+  def Eq.eq<i18n::DateTimeFormatOptions> fun code=sha256:07c0cd667662fcc146b3f09faac9d2a504b9a036179209188fd4f2cbf1333b04 spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&i18n::DateTimeFormatOptions, &i18n::DateTimeFormatOptions): Bool
+  def Eq.eq<i18n::DateTimeStyle> fun code=sha256:c4054876b46bc36d73d5ca00fbef26aa0fc92efe3580d2b1f83d994176a291bd spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&i18n::DateTimeStyle, &i18n::DateTimeStyle): Bool
+  def Eq.eq<i18n::DateTimeValue> fun code=sha256:aed38d6138b7fb15949ab45eb3c69afb499ae987cc315b3ccad4bfcd93314812 spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&i18n::DateTimeValue, &i18n::DateTimeValue): Bool
+  def Eq.eq<i18n::DecimalValue> fun code=sha256:8d68d70e6ef063832dfc74dec8c2721bd3d04490e59db7079a73cc16baa556a6 spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&i18n::DecimalValue, &i18n::DecimalValue): Bool
+  def Eq.eq<i18n::Locale> fun code=sha256:8067004c52bab6b6e4ed27d5e5fa91d9267662696bad36a04c2155bc9bc5df3b spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&i18n::Locale, &i18n::Locale): Bool
+  def Eq.eq<i18n::LocaleError> fun code=sha256:b0b1a6324fbbd34f2455e46fcf8ca8bba0c2e9a225be4a285604f5847bdd06a7 spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&i18n::LocaleError, &i18n::LocaleError): Bool
+  def Eq.eq<i18n::MonthStyle> fun code=sha256:508811973e2dd57b92130df14ec7042333e91a335fffaf212801157e2f3f5e42 spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&i18n::MonthStyle, &i18n::MonthStyle): Bool
+  def Eq.eq<i18n::NumberFormatOptions> fun code=sha256:c2dbe146944345b536509bcc3c57ef34e2a8e7a123f7c3db83bf1c664fbf495f spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&i18n::NumberFormatOptions, &i18n::NumberFormatOptions): Bool
+  def Eq.eq<i18n::NumberStyle> fun code=sha256:1283bbbb1dd533097b537ebad2309c7be055b0da2c9e0254303eb2b96de219df spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&i18n::NumberStyle, &i18n::NumberStyle): Bool
+  def Eq.eq<i18n::NumericStyle> fun code=sha256:8945d0e40706e1e560d9301161486e3cbb0dc947cc35914d41ee9a75b6ac494a spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&i18n::NumericStyle, &i18n::NumericStyle): Bool
+  def Eq.eq<i18n::PluralCategory> fun code=sha256:0bc941ee8f8905f8f3f571b0d649a9e23d7a9b35460eaab239c4d7b51da82f24 spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&i18n::PluralCategory, &i18n::PluralCategory): Bool
+  def Eq.eq<i18n::PluralOperands> fun code=sha256:3802792cb0bd916520c763a8b558bdbcbc638e6a616ebf69eef9e69c257e07bc spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&i18n::PluralOperands, &i18n::PluralOperands): Bool
+  def Eq.eq<i18n::TextDirection> fun code=sha256:f6c06f44ca72bdd7bd7751b8ed84c1b0747200918c74154ddf1c87549bac0942 spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&i18n::TextDirection, &i18n::TextDirection): Bool
+  def Eq.eq<i18n::TextWidth> fun code=sha256:cdc3701fbb6c4cfcf768990b2255dbc8e12cb8ef086bbe260597efdd8b6cba69 spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&i18n::TextWidth, &i18n::TextWidth): Bool
+  def Ord.compare<i18n::CurrencyDisplay> fun code=sha256:dc8fe9a751091f6eae79649152fb17304e48631a32fd02f915db7251976af227 spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&i18n::CurrencyDisplay, &i18n::CurrencyDisplay): Ordering
+  def Ord.compare<i18n::DateTimeStyle> fun code=sha256:5067532eae143280962a6297c63516a03cee84e1c4d815a180fd4d1d5fbba9b8 spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&i18n::DateTimeStyle, &i18n::DateTimeStyle): Ordering
+  def Ord.compare<i18n::DateTimeValue> fun code=sha256:a6171b49d4f03445b71e02c638971ac7bedbff0c1756441387dd1854535b5520 spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&i18n::DateTimeValue, &i18n::DateTimeValue): Ordering
+  def Ord.compare<i18n::DecimalValue> fun code=sha256:5abf8f8dbc185bf5ae439706490b5eec8c313afa5bc236bd220ed09537a4fbed spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&i18n::DecimalValue, &i18n::DecimalValue): Ordering
+  def Ord.compare<i18n::MonthStyle> fun code=sha256:cf989abee0cc6e97b165496217d382dd4d27073d94348d410d3729c2c23a8d43 spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&i18n::MonthStyle, &i18n::MonthStyle): Ordering
+  def Ord.compare<i18n::NumberStyle> fun code=sha256:30bb25c17c664e27e88598fd9479f7d04898667213b9ca2e7b861aadc892f37f spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&i18n::NumberStyle, &i18n::NumberStyle): Ordering
+  def Ord.compare<i18n::NumericStyle> fun code=sha256:c65bf1eb92d4e0863fbeaff712c089d23d5eb2633a2f04c813507f0eba65cd04 spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&i18n::NumericStyle, &i18n::NumericStyle): Ordering
+  def Ord.compare<i18n::TextWidth> fun code=sha256:c4b1f8ef4205d51850f9617708a60c4c405339e35d66d803416638020d0ab24d spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&i18n::TextWidth, &i18n::TextWidth): Ordering
+  def Show.show<i18n::CurrencyDisplay> fun code=sha256:539145d017b20eeae4f93c9ff580e396310de48705ac31f4a6530ce7fe6499b3 spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&i18n::CurrencyDisplay, &mut Bytes): Unit
+  def Show.show<i18n::DateTimeFormatOptions> fun code=sha256:324213532a98bf81a0d42f7dacb49345679306080ce4f3e11345e36a58719071 spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&i18n::DateTimeFormatOptions, &mut Bytes): Unit
+  def Show.show<i18n::DateTimeStyle> fun code=sha256:7b3410914aeb87bda46e5d7becd6f59ff06860fcd5a87582a0236c0aaf555302 spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&i18n::DateTimeStyle, &mut Bytes): Unit
+  def Show.show<i18n::DateTimeValue> fun code=sha256:33ba9b69e1ce1aad73d7d4dd3ee7165973305f36c201cd9c9304b592e15b54b9 spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&i18n::DateTimeValue, &mut Bytes): Unit
+  def Show.show<i18n::DecimalValue> fun code=sha256:2113fedc644c55d2b17f0e558f7f9279cd4e9c4543a5a41caea4fe5fb113b96b spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&i18n::DecimalValue, &mut Bytes): Unit
+  def Show.show<i18n::Locale> fun code=sha256:350f7c5ac5c70960dc63b2dc3c62856f6fa26a4591ee9c00ff16652ce6aba87d spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&i18n::Locale, &mut Bytes): Unit
+  def Show.show<i18n::LocaleError> fun code=sha256:0413534245edc3dbf579c93a04d679c8980ef37e1208121159b4ddd6716d95f6 spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&i18n::LocaleError, &mut Bytes): Unit
+  def Show.show<i18n::MonthStyle> fun code=sha256:e30326c0ef9e1f564be4c27b80faa2eeeb6fc8c9ecf14fb608e08b99120d7ee0 spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&i18n::MonthStyle, &mut Bytes): Unit
+  def Show.show<i18n::NumberFormatOptions> fun code=sha256:5851251662b0191c215b041c6c71eca550cc570c5c9b5e9800601346bb7b7998 spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&i18n::NumberFormatOptions, &mut Bytes): Unit
+  def Show.show<i18n::NumberStyle> fun code=sha256:acd33b5651d03054225a2feda070772872b065f9afd88ecf695f7cbb09267589 spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&i18n::NumberStyle, &mut Bytes): Unit
+  def Show.show<i18n::NumericStyle> fun code=sha256:bf98fcbd018690db684e142f5d2f8accb7c317ad6e76114501faef00dbcde764 spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&i18n::NumericStyle, &mut Bytes): Unit
+  def Show.show<i18n::PluralCategory> fun code=sha256:0bf6f3edd8b7fc46cd116ba93b23f5f9a5dc131045de16a3d4c665377c5f7c3b spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&i18n::PluralCategory, &mut Bytes): Unit
+  def Show.show<i18n::PluralOperands> fun code=sha256:0ba5a4b66fa38ffb719ca43dadac2082803484e18d7002de8b4589f1a849a353 spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&i18n::PluralOperands, &mut Bytes): Unit
+  def Show.show<i18n::TextDirection> fun code=sha256:312ff673a3197f8c6588ee6f6fcbe0cc05759e3a5d4e46b8071b9db1bb4fe730 spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&i18n::TextDirection, &mut Bytes): Unit
+  def Show.show<i18n::TextWidth> fun code=sha256:67dc9f6e6d23e2043cb8fdf8293d8ef5b900be8c4f0076856973f3649b909353 spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&i18n::TextWidth, &mut Bytes): Unit
+  def StringBuilder$addFsi fun code=sha256:1cc1c9fd0990b893dbb5dbc49be428f6bc98b349485220b8bcb076df117c1706 spec=sha256:6e1c9dafe4e4f6e67b3587c7b369b1e0b1b8de84d1c4153da24254d521cfbefd sig=(&mut StringBuilder): Unit
+  def StringBuilder$addIsolated fun code=sha256:65a2b3a9bc000737d639435425fcb7c0988267b17e233c05ce3381aacf7e2c43 spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&mut StringBuilder, &Bytes): Unit
+  def StringBuilder$addIsolatedI64 fun code=sha256:119b44959b310968a38d2e4018657225510bbd4b36ea8a974345c9815e01158c spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&mut StringBuilder, I64): Unit
+  def StringBuilder$addIsolatedU64 fun code=sha256:742a7dffceef6a881517cbf7493732fca0b41b90cf436eafb6909f45e7b4eac6 spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&mut StringBuilder, U64): Unit
+  def StringBuilder$addLri fun code=sha256:189dd2c83e895a6dfc9533d3f3d84d760200c76a2c1c4a1ab6886701569b4a17 spec=sha256:6e1c9dafe4e4f6e67b3587c7b369b1e0b1b8de84d1c4153da24254d521cfbefd sig=(&mut StringBuilder): Unit
+  def StringBuilder$addPdi fun code=sha256:89666e95550a92ad6e864bb7e300e4eabfe814402def8d302bc53d6f8c64665d spec=sha256:6e1c9dafe4e4f6e67b3587c7b369b1e0b1b8de84d1c4153da24254d521cfbefd sig=(&mut StringBuilder): Unit
+  def StringBuilder$addRli fun code=sha256:a152d965626647df0a8b7d949ffdd3b68c85122f6194ed574653558f26b6aca3 spec=sha256:6e1c9dafe4e4f6e67b3587c7b369b1e0b1b8de84d1c4153da24254d521cfbefd sig=(&mut StringBuilder): Unit
+  def i18n::CurrencyDisplay data code=sha256:4596b0d19c216bb4b590973237a32a789cb6527e615fe1c4fa63dcbcfd218ee5 spec=sha256:2b988d61a563d03582e0807ae0cc8404939755f3135bd0e140b0b8216e58c888
+  def i18n::DateTimeFormatOptions data code=sha256:ba44ea03032a229530a8fd6819fdad1ded99986174a579661c370f702d73d67f spec=sha256:ec177c784ef407d2eb868bd5dff592b7f25ab4d38d939bcba443c970965b734c
+  def i18n::DateTimeStyle data code=sha256:6f4450d8d26502ae55aeb249572ba0876ed20a1de5e3c1523a8dafd747e3e348 spec=sha256:e4a5c8a5c240ec32ddeaae04fce18a728bc119298c5662fb2169ada5c02910ba
+  def i18n::DateTimeValue data code=sha256:7ca273b2a07a22af5a625e34da886391b1d88fef07a46b7e98be8c29ee2cb986 spec=sha256:3ecdd9492bbf24b5388fb7ae55864ba381376077fdec1dfa850de8fe49f61b1a
+  def i18n::DecimalValue data code=sha256:5b118ee493a262e843b2a19809caabfe64c4c85aa8aaed0064dab876105a4486 spec=sha256:fedd10a4156b1772b70d89e5994273ac28033975b789fffb8e6cf9f0452bd286
+  def i18n::DecimalValue$toPluralOperands fun code=sha256:2c05b1e8409d0871aa428b8dee549e3a6cc73fabc93c133d070aad9ac5f2ae6b spec=sha256:6e1c9dafe4e4f6e67b3587c7b369b1e0b1b8de84d1c4153da24254d521cfbefd sig=(&i18n::DecimalValue): i18n::PluralOperands
+  def i18n::DecimalValue$toPluralOperandsWithOptions fun code=sha256:f0278bdd47d8290715b92686079949bb397b4a2909a3b45f0c8e24d4b944e8fa spec=sha256:0217553fb14b605ae1f4b3d8cfaecb59f25757eedf570f304e3fe36a1f71fbbb sig=(&i18n::DecimalValue, &i18n::NumberFormatOptions): i18n::PluralOperands
+  def i18n::FSI_B0 const code=sha256:6471dc533a3ddf6188f149b9876d8483387e581f2f162a74ff9157613c17373b spec=sha256:b3286a98c283ffe5e8fc79b75c83599b324678821b2ebaf2ddb33d6975948703
+  def i18n::FSI_B1 const code=sha256:58ff6b5bf54bc8ccc71f50ddd71da38ecb32fc9432c2d6d1d3258c0e1fd6fb2f spec=sha256:b3286a98c283ffe5e8fc79b75c83599b324678821b2ebaf2ddb33d6975948703
+  def i18n::FSI_B2 const code=sha256:4004934b0f99706aa387b2e60fdbda2aab8f7b33a2e2c78ddb13a53ab968c165 spec=sha256:b3286a98c283ffe5e8fc79b75c83599b324678821b2ebaf2ddb33d6975948703
+  def i18n::FSI_CP const code=sha256:7b5729e36db7a5fa8cfd5d54bf9404cac6e173bd2c0a5a26370836c6454454b2 spec=sha256:b3286a98c283ffe5e8fc79b75c83599b324678821b2ebaf2ddb33d6975948703
+  def i18n::L10nFormatter.formatDateTime generic code=sha256:d83c85469cf342b1981af38b9102dfe5497d9653d6b6b6ba054d017e6cef34c0 spec=sha256:ba2d689e7bbcf4f8900fc78f4ab032cf4b6104dee7e60cd6a13a70f452a33273 sig=(&This, &Bytes, &i18n::DateTimeValue, &i18n::DateTimeFormatOptions): Bytes
+  def i18n::L10nFormatter.formatNumber generic code=sha256:71488172ad87f869c1ddaa4cd1e96eb081565bf22630d83563546047a12df0fc spec=sha256:ba2d689e7bbcf4f8900fc78f4ab032cf4b6104dee7e60cd6a13a70f452a33273 sig=(&This, &Bytes, &i18n::DecimalValue, &i18n::NumberFormatOptions): Bytes
+  def i18n::LRI_B0 const code=sha256:6471dc533a3ddf6188f149b9876d8483387e581f2f162a74ff9157613c17373b spec=sha256:b3286a98c283ffe5e8fc79b75c83599b324678821b2ebaf2ddb33d6975948703
+  def i18n::LRI_B1 const code=sha256:58ff6b5bf54bc8ccc71f50ddd71da38ecb32fc9432c2d6d1d3258c0e1fd6fb2f spec=sha256:b3286a98c283ffe5e8fc79b75c83599b324678821b2ebaf2ddb33d6975948703
+  def i18n::LRI_B2 const code=sha256:c4fa07a99505c768101c83e3da15fae63e9ebebf57c1d3fd9bf0df2241f3cec7 spec=sha256:b3286a98c283ffe5e8fc79b75c83599b324678821b2ebaf2ddb33d6975948703
+  def i18n::LRI_CP const code=sha256:2a7215a139737594f1c4d850b63570f56ce93d8c95e004f07ae4a0582081dd3c spec=sha256:b3286a98c283ffe5e8fc79b75c83599b324678821b2ebaf2ddb33d6975948703
+  def i18n::Locale data code=sha256:88270eb205ac467072c92991d7b1ed4fa818078f415387e6419e7bfcdfa176d7 spec=sha256:fedd10a4156b1772b70d89e5994273ac28033975b789fffb8e6cf9f0452bd286
+  def i18n::Locale$direction fun code=sha256:88a3b3fab200897c1b2b9c38eb20facb65e22c1d41021a211c4f3f1994b27847 spec=sha256:6e1c9dafe4e4f6e67b3587c7b369b1e0b1b8de84d1c4153da24254d521cfbefd sig=(&i18n::Locale): i18n::TextDirection
+  def i18n::Locale$fallbackChain fun code=sha256:aaeb19d1262157b0b504824b80cacb7df3ce3bb30d15ce0777fd6f42fb773b72 spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&i18n::Locale, &i18n::Locale): Buf<i18n::Locale>
+  def i18n::Locale$parent fun code=sha256:0f338f1f1920fa3b62eb3b70f0e33e728c32026df6ebe5ff647bf670bf5b9370 spec=sha256:6e1c9dafe4e4f6e67b3587c7b369b1e0b1b8de84d1c4153da24254d521cfbefd sig=(&i18n::Locale): i18n::Locale?
+  def i18n::Locale$specificity fun code=sha256:7f07ec7d4f62a878ea8bb92223060c14d7fe21935ef0fe7aa3327acb6007f779 spec=sha256:6e1c9dafe4e4f6e67b3587c7b369b1e0b1b8de84d1c4153da24254d521cfbefd sig=(&i18n::Locale): U8
+  def i18n::Locale$toTag fun code=sha256:a3018b40001f49a75bff9ebbbfba6e35799fba90b4201297754cbe59dfa1c3b9 spec=sha256:6e1c9dafe4e4f6e67b3587c7b369b1e0b1b8de84d1c4153da24254d521cfbefd sig=(&i18n::Locale): Bytes
+  def i18n::Locale$toTag$lam3065_17 fun code=sha256:3498ce321347fe4dfcfee2dab12c0537ea74b630138099051770f568d5215cab spec=sha256:3cac3bf629b824e4a854010f97bcef2dc967db03365ee24b3dde6995536a8b1f sig=(&Bytes, &Bytes, &Bytes, &Bytes, &mut StringBuilder): Unit
+  def i18n::LocaleError data code=sha256:f2af6607fe391ae4ad535fe550b6a46e62b04eae1095036b79deb75b53558a1f spec=sha256:a3df5f61e176c58cf86b9d980146e8cb5fef5954e46c1c9f6456e658ade5fd18
+  def i18n::MAX_DECIMAL_SCALE const code=sha256:ab3f75763b4ff1354a56ab4126a02ebf7890cad2a31aa7252d60a2ff8463303c spec=sha256:b3286a98c283ffe5e8fc79b75c83599b324678821b2ebaf2ddb33d6975948703
+  def i18n::MAX_VARIANTS const code=sha256:5bcc4fe3567b9fdd3cd1894d8f9e7f8d744b7cd2607247e7324e1886e0ffce59 spec=sha256:b3286a98c283ffe5e8fc79b75c83599b324678821b2ebaf2ddb33d6975948703
+  def i18n::MonthStyle data code=sha256:7027a3bde037d9722f5d10724f05369a10b4ca7b4ab8636e275cd9b1e37324c1 spec=sha256:91ef60aa30fc56c3aa0e333945962776f7656565253c693f3bdb7673cba786d9
+  def i18n::NumberFormatOptions data code=sha256:92de05e6255bc48b7fb7acdc0f50ca8d975875107239ec9dea60e9a5559c50c6 spec=sha256:910ac793ddfdda51349c9710579eee11fb1923fcef2935814656c17fb55e09e4
+  def i18n::NumberStyle data code=sha256:48214500820c571b7faad27bf62385e52cfdf850186c2e5c478d8ae6c5679db9 spec=sha256:2b988d61a563d03582e0807ae0cc8404939755f3135bd0e140b0b8216e58c888
+  def i18n::NumericStyle data code=sha256:93ccbf821b1914b70592f881cf28d3c9523f957fd8da8da19989c9d5fa1644b2 spec=sha256:2b988d61a563d03582e0807ae0cc8404939755f3135bd0e140b0b8216e58c888
+  def i18n::PDI_B0 const code=sha256:6471dc533a3ddf6188f149b9876d8483387e581f2f162a74ff9157613c17373b spec=sha256:b3286a98c283ffe5e8fc79b75c83599b324678821b2ebaf2ddb33d6975948703
+  def i18n::PDI_B1 const code=sha256:58ff6b5bf54bc8ccc71f50ddd71da38ecb32fc9432c2d6d1d3258c0e1fd6fb2f spec=sha256:b3286a98c283ffe5e8fc79b75c83599b324678821b2ebaf2ddb33d6975948703
+  def i18n::PDI_B2 const code=sha256:89af1c4d2261499908c03f47ac1c6d0dfcac4d17308c8a657c12bcebf2595dd9 spec=sha256:b3286a98c283ffe5e8fc79b75c83599b324678821b2ebaf2ddb33d6975948703
+  def i18n::PDI_CP const code=sha256:5c95a5e62fbb9341ad49a3a869cd026f95728d527c1f2eb7a582a3efed74c91c spec=sha256:b3286a98c283ffe5e8fc79b75c83599b324678821b2ebaf2ddb33d6975948703
+  def i18n::PluralCategory data code=sha256:15ded493cd9b7a2b015951a6b7e1121cfb4aed3305bd0818f1ef7805add087e8 spec=sha256:91ef60aa30fc56c3aa0e333945962776f7656565253c693f3bdb7673cba786d9
+  def i18n::PluralOperands data code=sha256:6011d0636650672b624695f22b46492f75e1f465f8ef0bb8481bfc6bc4c64821 spec=sha256:52689e0346b4b6a3eb487b655058cfa428fd6842e9811351092e53116c5196d7
+  def i18n::RLI_B0 const code=sha256:6471dc533a3ddf6188f149b9876d8483387e581f2f162a74ff9157613c17373b spec=sha256:b3286a98c283ffe5e8fc79b75c83599b324678821b2ebaf2ddb33d6975948703
+  def i18n::RLI_B1 const code=sha256:58ff6b5bf54bc8ccc71f50ddd71da38ecb32fc9432c2d6d1d3258c0e1fd6fb2f spec=sha256:b3286a98c283ffe5e8fc79b75c83599b324678821b2ebaf2ddb33d6975948703
+  def i18n::RLI_B2 const code=sha256:74e0818db732c4df0d21f6940347e1ca1b93530a54b888f2bc8ac705db2126d9 spec=sha256:b3286a98c283ffe5e8fc79b75c83599b324678821b2ebaf2ddb33d6975948703
+  def i18n::RLI_CP const code=sha256:d878f0ccca8389e314607fcd12791678a92b900c9e43b053a20197b53e2b82a0 spec=sha256:b3286a98c283ffe5e8fc79b75c83599b324678821b2ebaf2ddb33d6975948703
+  def i18n::TextDirection data code=sha256:d833f351671208c31455268e9b6ee2a8f31289cca19a16a974f49206e041bb76 spec=sha256:590dad3b4795fe0099ee647b0c7d27c0aebe9134ef0d16ac4dd842fb33d9c251
+  def i18n::TextDirection$isRtl fun code=sha256:53970198b5f7ecd963fd6c587b6d21809dfbb9e9c609dae5797f57a9b95be6c4 spec=sha256:6e1c9dafe4e4f6e67b3587c7b369b1e0b1b8de84d1c4153da24254d521cfbefd sig=(&i18n::TextDirection): Bool
+  def i18n::TextWidth data code=sha256:b13d4531daae9eb94a02c72352b9e0ec58551e97b75f6554dd8565f1715a81e0 spec=sha256:b104d0ff4789356986185c119f5ad01fdd8591ce4b13315213e82261ad7b3545
+  def i18n::asciiToLower fun code=sha256:9e7bd6d1a24612bbe85f05f49d345186463db5dd6355cc27816b27c9b735d4b3 spec=sha256:6e1c9dafe4e4f6e67b3587c7b369b1e0b1b8de84d1c4153da24254d521cfbefd sig=(U8): U8
+  def i18n::asciiToUpper fun code=sha256:a377727e62f7a271d8dcb856eb9aa0cd2a4a7a62291385cf5ddd1bf57ad64935 spec=sha256:6e1c9dafe4e4f6e67b3587c7b369b1e0b1b8de84d1c4153da24254d521cfbefd sig=(U8): U8
+  def i18n::bidiIsolateDelta fun code=sha256:9f78a8ecc4224d251610f3a3eee5f42418eb0bb2787fb4a3099b1e1417463ba0 spec=sha256:6e1c9dafe4e4f6e67b3587c7b369b1e0b1b8de84d1c4153da24254d521cfbefd sig=(U32): I8
+  def i18n::bidiPairBalanced fun code=sha256:05e6ab1d9e0a4de3ac6a32e98a2747c95cd4a08786750eaee5b715c8d6570339 spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(U32, U32): Bool
+  def i18n::bidiStepDepth fun code=sha256:22fe5c36bfa8adbc8ac323a20d528469719900490194e94a331ad91b7b08cd70 spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(I8, U32): I8
+  def i18n::bidiUtf8Byte0 fun code=sha256:a72ff5a78653e843b5a762f0a578cb989646b9d390b665ff5928a4ae2f5a839e spec=sha256:6e1c9dafe4e4f6e67b3587c7b369b1e0b1b8de84d1c4153da24254d521cfbefd sig=(U32): U8
+  def i18n::bidiUtf8Byte1 fun code=sha256:088356927bf926f1f74d0e358e0305be4c78876252613a1186e4354ce8b09feb spec=sha256:6e1c9dafe4e4f6e67b3587c7b369b1e0b1b8de84d1c4153da24254d521cfbefd sig=(U32): U8
+  def i18n::bidiUtf8Byte2 fun code=sha256:f5e9a8f6d98af7a21da35d908569d215a272bf3f47cf7bfaabfb07594f69d2e7 spec=sha256:6e1c9dafe4e4f6e67b3587c7b369b1e0b1b8de84d1c4153da24254d521cfbefd sig=(U32): U8
+  def i18n::buildString$tpl0 fun code=sha256:2caac61aaa6c0ad53859ff3f7616f01e972ae9499d273d42c2aa9929dd79014c spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&AppLocale, &i18n::DecimalValue): Bytes
+  def i18n::buildString$tpl1 fun code=sha256:f860425269be915a2fcb635f97ea9a0ef2ab2b0f340418fded66ad63ca785f86 spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&AppLocale, I64): Bytes
+  def i18n::buildString$tpl10 generic code=sha256:c07cb19cbbc3af9ea278f4f5d65daaced42d6cc30ec1c17cb0f0c593b1ef1c63 spec=sha256:ba2d689e7bbcf4f8900fc78f4ab032cf4b6104dee7e60cd6a13a70f452a33273 sig=(&AppLocale, &F, &Bytes, &i18n::DateTimeValue): Bytes
+  def i18n::buildString$tpl15 generic code=sha256:a09a421cd5bb0dbd055ced0ed7bd6f2b7b8100a796b485486fa209b128673625 spec=sha256:3cac3bf629b824e4a854010f97bcef2dc967db03365ee24b3dde6995536a8b1f sig=(&AppLocale, &Bytes, &F, &Bytes, &i18n::DecimalValue): Bytes
+  def i18n::buildString$tpl16 generic code=sha256:69d4e593f409176f69ec2f11e5440772c1f08f0449d81781b0519d57019ef58e spec=sha256:3cac3bf629b824e4a854010f97bcef2dc967db03365ee24b3dde6995536a8b1f sig=(&AppLocale, &F, &Bytes, &i18n::DecimalValue, &i18n::DateTimeValue): Bytes
+  def i18n::buildString$tpl2 generic code=sha256:6c239c2668df987edc03ac93d39e7263fcadc885491e3ad3f2c2f20896d0e0b7 spec=sha256:ba2d689e7bbcf4f8900fc78f4ab032cf4b6104dee7e60cd6a13a70f452a33273 sig=(&AppLocale, &F, &Bytes, &i18n::DecimalValue): Bytes
+  def i18n::buildString$tpl20 fun code=sha256:2c5380b7b0f64f15f116a2523e9ebfa303cc28d80ccd8fc0ca5fb8e943c9e8a0 spec=sha256:6e1c9dafe4e4f6e67b3587c7b369b1e0b1b8de84d1c4153da24254d521cfbefd sig=(&Buf<Bytes>): Bytes
+  def i18n::buildString$tpl21 fun code=sha256:c0cd3fe923c1cd526e724245c4d7ae4cbefc7f61ca14aa6eddbcda8e22bd3d5b spec=sha256:ba2d689e7bbcf4f8900fc78f4ab032cf4b6104dee7e60cd6a13a70f452a33273 sig=(&Bytes, &Bytes, &Bytes, &Bytes): Bytes
+  def i18n::buildString$tpl3 generic code=sha256:c071ec4c559d5673ff099fc63b28f8c2d5d7becc9fa649c5f3da92130923e037 spec=sha256:ba2d689e7bbcf4f8900fc78f4ab032cf4b6104dee7e60cd6a13a70f452a33273 sig=(&AppLocale, &F, &Bytes, &i18n::DecimalValue): Bytes
+  def i18n::buildString$tpl4 generic code=sha256:c6962c7e682efb9aa44f4409753d0c55cf896900682f53d4861f3e4b16e0e055 spec=sha256:ba2d689e7bbcf4f8900fc78f4ab032cf4b6104dee7e60cd6a13a70f452a33273 sig=(&AppLocale, &F, &Bytes, &i18n::DecimalValue): Bytes
+  def i18n::buildString$tpl5 generic code=sha256:06ecb29ed3ef00033bd67f41205d2b3077f363e3b328dd78cc4eea3309b29a91 spec=sha256:ba2d689e7bbcf4f8900fc78f4ab032cf4b6104dee7e60cd6a13a70f452a33273 sig=(&AppLocale, &F, &Bytes, U64): Bytes
+  def i18n::buildString$tpl6 generic code=sha256:ed6c2489480f720b31321ca1a7514507d5e29bb4bbc4918996387b4bb63f6358 spec=sha256:ba2d689e7bbcf4f8900fc78f4ab032cf4b6104dee7e60cd6a13a70f452a33273 sig=(&AppLocale, &F, &Bytes, &i18n::DecimalValue): Bytes
+  def i18n::buildString$tpl7 generic code=sha256:f205d6d042f1b45dcad87976eb08b35cd2034c7bafd7e7d1071fcbb7dae93e57 spec=sha256:ba2d689e7bbcf4f8900fc78f4ab032cf4b6104dee7e60cd6a13a70f452a33273 sig=(&AppLocale, I64, &F, &Bytes): Bytes
+  def i18n::buildString$tpl8 generic code=sha256:d38dfda7b72949048981e6214c6995940aa381157384e26f9a9ec4fe4b308cb1 spec=sha256:3b72eb78da2d892127d42b0e61245d2d00184a3280dea3321874eae174caea3a sig=(&AppLocale, &F, &Bytes): Bytes
+  def i18n::buildString$tpl9 generic code=sha256:684301c728d194e6186b804516e271cce26165a2c785e8b2c69057d2187c4a94 spec=sha256:ba2d689e7bbcf4f8900fc78f4ab032cf4b6104dee7e60cd6a13a70f452a33273 sig=(&AppLocale, &F, &Bytes, &i18n::DateTimeValue): Bytes
+  def i18n::cardinalAr fun code=sha256:62789e1c2166f9e3ea4a8196299a9beeb824f19114a8edf8363d15ce4787042f spec=sha256:6e1c9dafe4e4f6e67b3587c7b369b1e0b1b8de84d1c4153da24254d521cfbefd sig=(&i18n::PluralOperands): i18n::PluralCategory
+  def i18n::cardinalCs fun code=sha256:84df21ae22e521b74ece4e87384924d790535c5c82ac6ee0cdc00da546d5fd7b spec=sha256:6e1c9dafe4e4f6e67b3587c7b369b1e0b1b8de84d1c4153da24254d521cfbefd sig=(&i18n::PluralOperands): i18n::PluralCategory
+  def i18n::cardinalEn fun code=sha256:ce53f08aa598116399273af34a31c24e950975c115609063df3daa87f6fdf4d8 spec=sha256:6e1c9dafe4e4f6e67b3587c7b369b1e0b1b8de84d1c4153da24254d521cfbefd sig=(&i18n::PluralOperands): i18n::PluralCategory
+  def i18n::cardinalFr fun code=sha256:ea226a3dde5eaef77e17ce8e5f917054c5635eac065138fd0f8681d4f9bb2286 spec=sha256:6e1c9dafe4e4f6e67b3587c7b369b1e0b1b8de84d1c4153da24254d521cfbefd sig=(&i18n::PluralOperands): i18n::PluralCategory
+  def i18n::cardinalOther fun code=sha256:e3152298973e2b379baa7085c0b030a62bf5d60d4dfd179943d5e9da2e0bbb3b spec=sha256:6e1c9dafe4e4f6e67b3587c7b369b1e0b1b8de84d1c4153da24254d521cfbefd sig=(&i18n::PluralOperands): i18n::PluralCategory
+  def i18n::cardinalPl fun code=sha256:6634b1b143d4308cd3fea6ee69b31258fbc71b519b6bab425f56faf52b1ab72a spec=sha256:6e1c9dafe4e4f6e67b3587c7b369b1e0b1b8de84d1c4153da24254d521cfbefd sig=(&i18n::PluralOperands): i18n::PluralCategory
+  def i18n::cardinalRu fun code=sha256:285004933392378f9858d7fa74626f873f7b476f0430b26708ef2184849c262f spec=sha256:6e1c9dafe4e4f6e67b3587c7b369b1e0b1b8de84d1c4153da24254d521cfbefd sig=(&i18n::PluralOperands): i18n::PluralCategory
+  def i18n::clampScale fun code=sha256:8aea2ac36020ddea8484b5c4b1ee0f8a7d8157dc5b3c4749c2f651a6cb8a5c9d spec=sha256:6e1c9dafe4e4f6e67b3587c7b369b1e0b1b8de84d1c4153da24254d521cfbefd sig=(U8): U8
+  def i18n::decimalFromI64 fun code=sha256:5ecd6eae5bed1c2c136a37c4cf7cad9a28e86438795db7960db0b59aacec1cef spec=sha256:6e1c9dafe4e4f6e67b3587c7b369b1e0b1b8de84d1c4153da24254d521cfbefd sig=(I64): i18n::DecimalValue
+  def i18n::decimalFromU64 fun code=sha256:7e3e18a649e27f16bd8201fb7264383e840ae333de023b2678a0b07f40a97e9d spec=sha256:6e1c9dafe4e4f6e67b3587c7b369b1e0b1b8de84d1c4153da24254d521cfbefd sig=(U64): i18n::DecimalValue
+  def i18n::decimalValue fun code=sha256:d7e942797987a2f7271872ab72a969ca39ed0eb684edfbb20bb60f5b6fee02a5 spec=sha256:ba2d689e7bbcf4f8900fc78f4ab032cf4b6104dee7e60cd6a13a70f452a33273 sig=(Bool, U64, U64, U8): i18n::DecimalValue
+  def i18n::defaultDateTimeFormatOptions fun code=sha256:3b04d0b8ac20fc431f992e4fcab4d8feff1e606c2309257a58af37ef22c78d47 spec=sha256:2f14855bd8e7a11fe42d40e09c1ecbb006104829b6980dcab08d116700da3bc2 sig=(): i18n::DateTimeFormatOptions
+  def i18n::defaultNumberFormatOptions fun code=sha256:c7ec860e47ce544bde09c5c4b5d5dfce4cc55397a367b7825b3409026716b4b4 spec=sha256:2f14855bd8e7a11fe42d40e09c1ecbb006104829b6980dcab08d116700da3bc2 sig=(): i18n::NumberFormatOptions
+  def i18n::effectiveMaxFrac fun code=sha256:b3224a7788b9e4813e14651ae78f0ffca175b129d2b69e4f9e862455fe1d4c99 spec=sha256:3b72eb78da2d892127d42b0e61245d2d00184a3280dea3321874eae174caea3a sig=(U8, U8, Bool): U8
+  def i18n::effectiveMinFrac fun code=sha256:5c5b9e369177fbfde8f75d4ca1a7a7397af10c21da8c568a88168cb04ec96b8e spec=sha256:6e1c9dafe4e4f6e67b3587c7b369b1e0b1b8de84d1c4153da24254d521cfbefd sig=(U8): U8
+  def i18n::format::ResolvedDecimal data code=sha256:4aff4c6a9130ce5c4599d576c667103df7efc27bd7bb55efb37d56f4d4ff4d73 spec=sha256:fedd10a4156b1772b70d89e5994273ac28033975b789fffb8e6cf9f0452bd286
+  def i18n::format::formatPow10 fun code=sha256:8bb1ade1fe33fc407a6a2830a7246cfeaa490f3ff043567b2a5b62a48064c537 spec=sha256:6e1c9dafe4e4f6e67b3587c7b369b1e0b1b8de84d1c4153da24254d521cfbefd sig=(U8): U64
+  def i18n::format::operandsFromParts fun code=sha256:e0df1a37ccb7f7dac8b9aa1846871da1cbe598c4f1f97aa2668fa9dd67b1dc0a spec=sha256:3b72eb78da2d892127d42b0e61245d2d00184a3280dea3321874eae174caea3a sig=(U64, U64, U8): i18n::PluralOperands
+  def i18n::format::resolveDecimalWithOptions fun code=sha256:1b4ef5e7f1021edd411df647cb0f5f6b847ee6f80c37b8a757bd4a3bae4b40a9 spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&i18n::DecimalValue, &i18n::NumberFormatOptions): i18n::format::ResolvedDecimal
+  def i18n::isAsciiAlnum fun code=sha256:b6cb1ce8f7a28d6d0d5896993bfc1e4e38dafdffac05b306c46de5fc5fbeade6 spec=sha256:6e1c9dafe4e4f6e67b3587c7b369b1e0b1b8de84d1c4153da24254d521cfbefd sig=(U8): Bool
+  def i18n::isAsciiAlpha fun code=sha256:d713835a11454c9729074962bc982e12555bae79701e4e1f97e450892f8e6fc7 spec=sha256:6e1c9dafe4e4f6e67b3587c7b369b1e0b1b8de84d1c4153da24254d521cfbefd sig=(U8): Bool
+  def i18n::isAsciiDigit fun code=sha256:c5d42cb199c90566103752224f824607e5225c57bd72b3ba51a993b5b0be68ab spec=sha256:6e1c9dafe4e4f6e67b3587c7b369b1e0b1b8de84d1c4153da24254d521cfbefd sig=(U8): Bool
+  def i18n::isAsciiLower fun code=sha256:4c938b930e74c48ef0004dfb025917df9f1f5ad617a9c8ea3f1b6dfdd2723534 spec=sha256:6e1c9dafe4e4f6e67b3587c7b369b1e0b1b8de84d1c4153da24254d521cfbefd sig=(U8): Bool
+  def i18n::isAsciiUpper fun code=sha256:c02ecfeeb07bf13b73121a59f2d5ebc74ee442737780f32e0175b59f7218f0ed spec=sha256:6e1c9dafe4e4f6e67b3587c7b369b1e0b1b8de84d1c4153da24254d521cfbefd sig=(U8): Bool
+  def i18n::isIsolateInitiator fun code=sha256:16e94ac963f45abaeb23b93e0f889e8bb07aa2406a7d36a2b7629874c17267dd spec=sha256:6e1c9dafe4e4f6e67b3587c7b369b1e0b1b8de84d1c4153da24254d521cfbefd sig=(U32): Bool
+  def i18n::isIsolateTerminator fun code=sha256:139c554d212db4f5b04cd256f1ac382f681f330d7d2e68e388b4593bcc73e2b6 spec=sha256:6e1c9dafe4e4f6e67b3587c7b369b1e0b1b8de84d1c4153da24254d521cfbefd sig=(U32): Bool
+  def i18n::isRtl fun code=sha256:a1b8bf58271907178fcddf4fe580251587e88a61c80195377fa37b98bad37387 spec=sha256:6e1c9dafe4e4f6e67b3587c7b369b1e0b1b8de84d1c4153da24254d521cfbefd sig=(i18n::TextDirection): Bool
+  def i18n::isSubtagSep fun code=sha256:0ce48cda05cf9dd2292ecc92f90d9cb567ebee1e9ce25cbd1ba7c4a9adec5929 spec=sha256:6e1c9dafe4e4f6e67b3587c7b369b1e0b1b8de84d1c4153da24254d521cfbefd sig=(U8): Bool
+  def i18n::isValid3ByteUtf8 fun code=sha256:c50d08925b159bf221b4cb3a8543d85fd41c8e3f7566fd62a40b756d55d4c3ae spec=sha256:3b72eb78da2d892127d42b0e61245d2d00184a3280dea3321874eae174caea3a sig=(U8, U8, U8): Bool
+  def i18n::locale::allAlpha fun code=sha256:111a5ed53d17ca55808a094935d025c5af560b651ee0309ebbfaad6965ecbe65 spec=sha256:3b72eb78da2d892127d42b0e61245d2d00184a3280dea3321874eae174caea3a sig=(&Slice<U8>, U64, U64): Bool
+  def i18n::locale::allDigit fun code=sha256:c424520ca8d2c57fa51d52534a7452bbe40d4845e974e9b62caa4c2f4a759c34 spec=sha256:3b72eb78da2d892127d42b0e61245d2d00184a3280dea3321874eae174caea3a sig=(&Slice<U8>, U64, U64): Bool
+  def i18n::locale::cloneLocale fun code=sha256:95dc88b684e912759f2fcf5f1a59d23e7e82c40a8fbb10ab3fc509a632a9fd53 spec=sha256:6e1c9dafe4e4f6e67b3587c7b369b1e0b1b8de84d1c4153da24254d521cfbefd sig=(&i18n::Locale): i18n::Locale
+  def i18n::locale::containsLocale fun code=sha256:79e8a24676678c6e46d0142440553b64bf552e698f655915bb0cfd55471c4af0 spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&Buf<i18n::Locale>, &i18n::Locale): Bool
+  def i18n::locale::containsString fun code=sha256:3caf409e08dbd6b5cff7900f52102bf6c13c5d83f4575ed4448d9e8d595bdf44 spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&Buf<Bytes>, &Bytes): Bool
+  def i18n::locale::isLanguageSubtag fun code=sha256:bcd26c29a0c7ead43fb8f66827230b8eb783446649a46356534d6660039ebb4f spec=sha256:3b72eb78da2d892127d42b0e61245d2d00184a3280dea3321874eae174caea3a sig=(&Slice<U8>, U64, U64): Bool
+  def i18n::locale::isRegionSubtag fun code=sha256:f0603f7b7ea2e452735e8fefad60567581f338e34c5d140e3a45c87b49820561 spec=sha256:3b72eb78da2d892127d42b0e61245d2d00184a3280dea3321874eae174caea3a sig=(&Slice<U8>, U64, U64): Bool
+  def i18n::locale::isRtlLanguage fun code=sha256:04ab62ff44ebf9cf4db1a2afdc3db6c8352a3f432aee7827c18d91fcce059552 spec=sha256:6e1c9dafe4e4f6e67b3587c7b369b1e0b1b8de84d1c4153da24254d521cfbefd sig=(&Bytes): Bool
+  def i18n::locale::isRtlScript fun code=sha256:5b20d2f4a46afd31d59f41aa1f43e3ec06822efa16dee195069704a6616ef2e7 spec=sha256:6e1c9dafe4e4f6e67b3587c7b369b1e0b1b8de84d1c4153da24254d521cfbefd sig=(&Bytes): Bool
+  def i18n::locale::isScriptSubtag fun code=sha256:571c1f59df450cdef2c0a7c54a744aebce7c05064b2ba69f8e43e6281ea6d69d spec=sha256:3b72eb78da2d892127d42b0e61245d2d00184a3280dea3321874eae174caea3a sig=(&Slice<U8>, U64, U64): Bool
+  def i18n::locale::isVariantSubtag fun code=sha256:0a822df34194935337c9a41a1cf7880326739edb85a0ff62b9e453ec225e09ca spec=sha256:3b72eb78da2d892127d42b0e61245d2d00184a3280dea3321874eae174caea3a sig=(&Slice<U8>, U64, U64): Bool
+  def i18n::locale::joinWithDash fun code=sha256:ee3725955d47be51150d25548c74431051fea254311363599a4f436337921aec spec=sha256:6e1c9dafe4e4f6e67b3587c7b369b1e0b1b8de84d1c4153da24254d521cfbefd sig=(&Buf<Bytes>): Bytes
+  def i18n::locale::joinWithDash$lam2919_15 fun code=sha256:59ed5cd7e1c120aa2bdd2d03a1d4826b268d9dc3f9c56023a7a27e17ad1d5791 spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&Buf<Bytes>, &mut StringBuilder): Unit
+  def i18n::locale::sliceLower fun code=sha256:17a95d4adc5dfe5e2c6ecbd005bea309bbbb65c93084dc54cb2a103210acf647 spec=sha256:3b72eb78da2d892127d42b0e61245d2d00184a3280dea3321874eae174caea3a sig=(&Slice<U8>, U64, U64): Bytes
+  def i18n::locale::sliceTitle fun code=sha256:55416ae964728ea05b5f384c146cad2d7ae43c9c63d33ff8b6f4eb949194d1ad spec=sha256:3b72eb78da2d892127d42b0e61245d2d00184a3280dea3321874eae174caea3a sig=(&Slice<U8>, U64, U64): Bytes
+  def i18n::locale::sliceUpper fun code=sha256:bbb11c35ba804e7a6320f34fd6b0fc9a49a75515f2688fb2490e1da61084e735 spec=sha256:3b72eb78da2d892127d42b0e61245d2d00184a3280dea3321874eae174caea3a sig=(&Slice<U8>, U64, U64): Bytes
+  def i18n::ordinalEn fun code=sha256:a09b6f4130cc6590e815f35cf4b965b9e02b9087bf4bdb7a613d0587c82b7882 spec=sha256:6e1c9dafe4e4f6e67b3587c7b369b1e0b1b8de84d1c4153da24254d521cfbefd sig=(&i18n::PluralOperands): i18n::PluralCategory
+  def i18n::ordinalFr fun code=sha256:59fbd61306d92a422f9f6b948277c39a10263a1b03559f64b65ff972fb5bdf24 spec=sha256:6e1c9dafe4e4f6e67b3587c7b369b1e0b1b8de84d1c4153da24254d521cfbefd sig=(&i18n::PluralOperands): i18n::PluralCategory
+  def i18n::ordinalOther fun code=sha256:e3152298973e2b379baa7085c0b030a62bf5d60d4dfd179943d5e9da2e0bbb3b spec=sha256:6e1c9dafe4e4f6e67b3587c7b369b1e0b1b8de84d1c4153da24254d521cfbefd sig=(&i18n::PluralOperands): i18n::PluralCategory
+  def i18n::parentHasRegion fun code=sha256:5b84f8cc73762cf1c56cf99c510139289531c86c6d8105d57444c6b84ca4e5fb spec=sha256:3b72eb78da2d892127d42b0e61245d2d00184a3280dea3321874eae174caea3a sig=(Bool, Bool, Bool): Bool
+  def i18n::parentHasScript fun code=sha256:1f222d6500b969021dbc5bfb1ed9ee0138ebf4719730c9c2a4b86a640fa1f430 spec=sha256:3b72eb78da2d892127d42b0e61245d2d00184a3280dea3321874eae174caea3a sig=(Bool, Bool, Bool): Bool
+  def i18n::parentHasVariant fun code=sha256:eb262640f92c57f6b4ca1c467e6e4f10057ac9d388e8375a42862bcb7f0bb8c6 spec=sha256:3b72eb78da2d892127d42b0e61245d2d00184a3280dea3321874eae174caea3a sig=(Bool, Bool, Bool): Bool
+  def i18n::parentSpecificity fun code=sha256:9b86ff62f1605f9ba6ae5c223b707ed59749a53b40a568efe5083af58fcf2a15 spec=sha256:3b72eb78da2d892127d42b0e61245d2d00184a3280dea3321874eae174caea3a sig=(Bool, Bool, Bool): U8
+  def i18n::parseLocale fun code=sha256:ce8cd927b518c8c220646eb6bbea4202d61aaca282cedc37065767b676f0b41a spec=sha256:6e1c9dafe4e4f6e67b3587c7b369b1e0b1b8de84d1c4153da24254d521cfbefd sig=(&Bytes): Result<i18n::Locale, i18n::LocaleError>
+  def i18n::plural::pow10U64 fun code=sha256:8bb1ade1fe33fc407a6a2830a7246cfeaa490f3ff043567b2a5b62a48064c537 spec=sha256:6e1c9dafe4e4f6e67b3587c7b369b1e0b1b8de84d1c4153da24254d521cfbefd sig=(U8): U64
+  def i18n::pluralOperandsDecimal fun code=sha256:bec2d20e1619529d78dda8ba1939ebc5ee514fc53d7d02a799d189bed04bca5b spec=sha256:d70fe46994808940fd238fe925f61fc1553c8923b92d7ab7330234e19c8a644f sig=(I64, U64, U8): i18n::PluralOperands
+  def i18n::pluralOperandsI64 fun code=sha256:11ee617304e61146665f42b11ef5de00db2fde1087a1dcfd4cbfd17114fc38ae spec=sha256:6e1c9dafe4e4f6e67b3587c7b369b1e0b1b8de84d1c4153da24254d521cfbefd sig=(I64): i18n::PluralOperands
+  def i18n::pluralOperandsU64 fun code=sha256:25055d2a3f84d6277fdaa644b65af17ce349c1d89d81684a8c71ee80b63593bd spec=sha256:6e1c9dafe4e4f6e67b3587c7b369b1e0b1b8de84d1c4153da24254d521cfbefd sig=(U64): i18n::PluralOperands
+  def i18n::resolveDirection fun code=sha256:f05dcc001d028b22ac334e37cfc34bdec46c78f2abe406a70c7d283be0b9e6fc spec=sha256:3b72eb78da2d892127d42b0e61245d2d00184a3280dea3321874eae174caea3a sig=(Bool, Bool, Bool): i18n::TextDirection
+  def i18n::specificityBits fun code=sha256:7b19eb9044b34a10e2bd205331311d22f1aef81caba514e74a6aae319187404d spec=sha256:9ca01712d7068440654c33e1aaf1bc0a07a8eaa4b2ac6ccf4cdf76ff1d66e33e sig=(Bool, Bool, Bool): U8
+  intrinsic uabs
+  law Eq.reflexive<i18n::CurrencyDisplay> claimed 
+  law Eq.reflexive<i18n::DateTimeFormatOptions> claimed 
+  law Eq.reflexive<i18n::DateTimeStyle> claimed 
+  law Eq.reflexive<i18n::DateTimeValue> claimed 
+  law Eq.reflexive<i18n::DecimalValue> claimed 
+  law Eq.reflexive<i18n::Locale> tested 
+  law Eq.reflexive<i18n::LocaleError> claimed 
+  law Eq.reflexive<i18n::MonthStyle> claimed 
+  law Eq.reflexive<i18n::NumberFormatOptions> tested 
+  law Eq.reflexive<i18n::NumberStyle> claimed 
+  law Eq.reflexive<i18n::NumericStyle> claimed 
+  law Eq.reflexive<i18n::PluralCategory> claimed 
+  law Eq.reflexive<i18n::PluralOperands> claimed 
+  law Eq.reflexive<i18n::TextDirection> claimed 
+  law Eq.reflexive<i18n::TextWidth> claimed 
+  law Eq.symmetric<i18n::CurrencyDisplay> claimed 
+  law Eq.symmetric<i18n::DateTimeFormatOptions> claimed 
+  law Eq.symmetric<i18n::DateTimeStyle> claimed 
+  law Eq.symmetric<i18n::DateTimeValue> claimed 
+  law Eq.symmetric<i18n::DecimalValue> claimed 
+  law Eq.symmetric<i18n::Locale> tested 
+  law Eq.symmetric<i18n::LocaleError> claimed 
+  law Eq.symmetric<i18n::MonthStyle> claimed 
+  law Eq.symmetric<i18n::NumberFormatOptions> tested 
+  law Eq.symmetric<i18n::NumberStyle> claimed 
+  law Eq.symmetric<i18n::NumericStyle> claimed 
+  law Eq.symmetric<i18n::PluralCategory> claimed 
+  law Eq.symmetric<i18n::PluralOperands> claimed 
+  law Eq.symmetric<i18n::TextDirection> claimed 
+  law Eq.symmetric<i18n::TextWidth> claimed 
+  law Eq.transitive<i18n::CurrencyDisplay> claimed 
+  law Eq.transitive<i18n::DateTimeFormatOptions> claimed 
+  law Eq.transitive<i18n::DateTimeStyle> claimed 
+  law Eq.transitive<i18n::DateTimeValue> claimed 
+  law Eq.transitive<i18n::DecimalValue> claimed 
+  law Eq.transitive<i18n::Locale> tested 
+  law Eq.transitive<i18n::LocaleError> claimed 
+  law Eq.transitive<i18n::MonthStyle> claimed 
+  law Eq.transitive<i18n::NumberFormatOptions> tested 
+  law Eq.transitive<i18n::NumberStyle> claimed 
+  law Eq.transitive<i18n::NumericStyle> claimed 
+  law Eq.transitive<i18n::PluralCategory> claimed 
+  law Eq.transitive<i18n::PluralOperands> claimed 
+  law Eq.transitive<i18n::TextDirection> claimed 
+  law Eq.transitive<i18n::TextWidth> claimed 
+  law Ord.antisymmetric<i18n::CurrencyDisplay> tested 
+  law Ord.antisymmetric<i18n::DateTimeStyle> tested 
+  law Ord.antisymmetric<i18n::DateTimeValue> tested 
+  law Ord.antisymmetric<i18n::DecimalValue> tested 
+  law Ord.antisymmetric<i18n::MonthStyle> tested 
+  law Ord.antisymmetric<i18n::NumberStyle> tested 
+  law Ord.antisymmetric<i18n::NumericStyle> tested 
+  law Ord.antisymmetric<i18n::TextWidth> tested 
+  law Ord.consistent<i18n::CurrencyDisplay> tested 
+  law Ord.consistent<i18n::DateTimeStyle> tested 
+  law Ord.consistent<i18n::DateTimeValue> tested 
+  law Ord.consistent<i18n::DecimalValue> tested 
+  law Ord.consistent<i18n::MonthStyle> tested 
+  law Ord.consistent<i18n::NumberStyle> tested 
+  law Ord.consistent<i18n::NumericStyle> tested 
+  law Ord.consistent<i18n::TextWidth> tested 
+  law Ord.leTransitive<i18n::CurrencyDisplay> tested 
+  law Ord.leTransitive<i18n::DateTimeStyle> tested 
+  law Ord.leTransitive<i18n::DateTimeValue> tested 
+  law Ord.leTransitive<i18n::DecimalValue> tested 
+  law Ord.leTransitive<i18n::MonthStyle> tested 
+  law Ord.leTransitive<i18n::NumberStyle> tested 
+  law Ord.leTransitive<i18n::NumericStyle> tested 
+  law Ord.leTransitive<i18n::TextWidth> tested 
+  law i18n::asciiCase_nonalpha_identity claimed law asciiCase_nonalpha_identity(byte: U8): isAsciiAlpha(byte) || (asciiToLower(byte) == byte && asciiToUpper(byte) == byte)
+  law i18n::asciiCase_normalize_consistent claimed law asciiCase_normalize_consistent(byte: U8): asciiToLower(asciiToUpper(byte)) == asciiToLower(byte)
+  law i18n::asciiCase_preserves_alnum_digit_sep_and_7bit claimed law asciiCase_preserves_alnum_digit_sep_and_7bit(byte: U8): isAsciiDigit(asciiToLower(byte)) == isAsciiDigit(byte) && isAsciiDigit(asciiToUpper(byte)) == isAsciiDigit(byte) && isAsciiAlnum(asciiToLower(byte)) == isAsciiAlnum(byte) && isAsciiAlnum(asciiToUpper(byte)) == isAsciiAlnum(byte) && isSubtagSep(asciiToLower(byte)) == isSubtagSep(byte) && isSubtagSep(asciiToUpper(byte)) == isSubtagSep(byte) && (byte > 0x7Fu8 || (asciiToLower(byte) <= 0x7Fu8 && asciiToUpper(byte) <= 0x7Fu8))
+  law i18n::asciiCase_upper_normalize_consistent claimed law asciiCase_upper_normalize_consistent(byte: U8): asciiToUpper(asciiToLower(byte)) == asciiToUpper(byte)
+  law i18n::asciiClasses_disjoint_and_7bit claimed law asciiClasses_disjoint_and_7bit(byte: U8): !(isAsciiUpper(byte) && isAsciiLower(byte)) && !(isAsciiAlpha(byte) && isAsciiDigit(byte)) && !(isAsciiAlnum(byte) && isSubtagSep(byte)) && (!isAsciiAlnum(byte) || byte <= 0x7Fu8) && (!isSubtagSep(byte) || byte <= 0x7Fu8)
+  law i18n::asciiToLower_idempotent claimed law asciiToLower_idempotent(byte: U8): asciiToLower(asciiToLower(byte)) == asciiToLower(byte)
+  law i18n::asciiToLower_no_uppercase claimed law asciiToLower_no_uppercase(byte: U8): !isAsciiUpper(asciiToLower(byte))
+  law i18n::asciiToLower_preserves_alpha claimed law asciiToLower_preserves_alpha(byte: U8): isAsciiAlpha(byte) == isAsciiAlpha(asciiToLower(byte))
+  law i18n::asciiToUpper_idempotent claimed law asciiToUpper_idempotent(byte: U8): asciiToUpper(asciiToUpper(byte)) == asciiToUpper(byte)
+  law i18n::asciiToUpper_no_lowercase claimed law asciiToUpper_no_lowercase(byte: U8): !isAsciiLower(asciiToUpper(byte))
+  law i18n::asciiToUpper_preserves_alpha claimed law asciiToUpper_preserves_alpha(byte: U8): isAsciiAlpha(byte) == isAsciiAlpha(asciiToUpper(byte))
+  law i18n::bidi_codepoints_pairwise_distinct claimed law bidi_codepoints_pairwise_distinct(): LRI_CP != RLI_CP && LRI_CP != FSI_CP && LRI_CP != PDI_CP && RLI_CP != FSI_CP && RLI_CP != PDI_CP && FSI_CP != PDI_CP && (LRI_B0 != RLI_B0 || LRI_B1 != RLI_B1 || LRI_B2 != RLI_B2) && (LRI_B0 != FSI_B0 || LRI_B1 != FSI_B1 || LRI_B2 != FSI_B2) && (LRI_B0 != PDI_B0 || LRI_B1 != PDI_B1 || LRI_B2 != PDI_B2) && (RLI_B0 != FSI_B0 || RLI_B1 != FSI_B1 || RLI_B2 != FSI_B2) && (RLI_B0 != PDI_B0 || RLI_B1 != PDI_B1 || RLI_B2 != PDI_B2) && (FSI_B0 != PDI_B0 || FSI_B1 != PDI_B1 || FSI_B2 != PDI_B2)
+  law i18n::bidi_fsi_utf8_exact claimed law bidi_fsi_utf8_exact(): bidiUtf8Byte0(FSI_CP) == FSI_B0 && bidiUtf8Byte1(FSI_CP) == FSI_B1 && bidiUtf8Byte2(FSI_CP) == FSI_B2 && isValid3ByteUtf8(FSI_B0, FSI_B1, FSI_B2)
+  law i18n::bidi_isolate_delta_spec claimed law bidi_isolate_delta_spec(codepoint: U32): bidiIsolateDelta(codepoint) >= -1i8 && bidiIsolateDelta(codepoint) <= 1i8 && (bidiIsolateDelta(codepoint) == 1i8) == isIsolateInitiator(codepoint) && (bidiIsolateDelta(codepoint) == -1i8) == isIsolateTerminator(codepoint)
+  law i18n::bidi_isolate_depth_roundtrip claimed law bidi_isolate_depth_roundtrip(depth: I8, openCodepoint: U32): depth < 0i8 || depth > 125i8 || !isIsolateInitiator(openCodepoint) || ( bidiStepDepth(depth, openCodepoint) == depth + 1i8 && bidiStepDepth(depth, openCodepoint) > 0i8 && bidiStepDepth(bidiStepDepth(depth, openCodepoint), PDI_CP) == depth )
+  law i18n::bidi_lri_rli_utf8_exact claimed law bidi_lri_rli_utf8_exact(): bidiUtf8Byte0(LRI_CP) == LRI_B0 && bidiUtf8Byte1(LRI_CP) == LRI_B1 && bidiUtf8Byte2(LRI_CP) == LRI_B2 && isValid3ByteUtf8(LRI_B0, LRI_B1, LRI_B2) && bidiUtf8Byte0(RLI_CP) == RLI_B0 && bidiUtf8Byte1(RLI_CP) == RLI_B1 && bidiUtf8Byte2(RLI_CP) == RLI_B2 && isValid3ByteUtf8(RLI_B0, RLI_B1, RLI_B2)
+  law i18n::bidi_nested_isolate_roundtrip claimed law bidi_nested_isolate_roundtrip(depth: I8, outerCodepoint: U32, innerCodepoint: U32): depth < 0i8 || depth > 124i8 || !isIsolateInitiator(outerCodepoint) || !isIsolateInitiator(innerCodepoint) || ( bidiStepDepth(bidiStepDepth(depth, outerCodepoint), innerCodepoint) == depth + 2i8 && bidiStepDepth( bidiStepDepth( bidiStepDepth(bidiStepDepth(depth, outerCodepoint), innerCodepoint), PDI_CP, ), PDI_CP, ) == depth )
+  law i18n::bidi_pair_balanced_exact claimed law bidi_pair_balanced_exact(openCodepoint: U32, closeCodepoint: U32): bidiPairBalanced(openCodepoint, closeCodepoint) == (isIsolateInitiator(openCodepoint) && isIsolateTerminator(closeCodepoint))
+  law i18n::bidi_pdi_utf8_exact claimed law bidi_pdi_utf8_exact(): bidiUtf8Byte0(PDI_CP) == PDI_B0 && bidiUtf8Byte1(PDI_CP) == PDI_B1 && bidiUtf8Byte2(PDI_CP) == PDI_B2 && isValid3ByteUtf8(PDI_B0, PDI_B1, PDI_B2)
+  law i18n::bidi_utf8_3byte_roundtrip_and_valid claimed law bidi_utf8_3byte_roundtrip_and_valid(codepoint: U32): codepoint < 0x0800u32 || codepoint > 0xFFFFu32 || (codepoint >= 0xD800u32 && codepoint <= 0xDFFFu32) || ( isValid3ByteUtf8( bidiUtf8Byte0(codepoint), bidiUtf8Byte1(codepoint), bidiUtf8Byte2(codepoint), ) && ( ((bidiUtf8Byte0(codepoint) & 0x0Fu8).toU32() << 12) | ((bidiUtf8Byte1(codepoint) & 0x3Fu8).toU32() << 6) | (bidiUtf8Byte2(codepoint) & 0x3Fu8).toU32() ) == codepoint )
+  law i18n::cardinalAr_boundaries claimed law cardinalAr_boundaries(value: U64): (value == 0u64 && cardinalAr(pluralOperandsU64(value)) == PluralCategory.Zero) || (value == 1u64 && cardinalAr(pluralOperandsU64(value)) == PluralCategory.One) || (value == 2u64 && cardinalAr(pluralOperandsU64(value)) == PluralCategory.Two) || ( value >= 3u64 && value % 100u64 >= 3u64 && value % 100u64 <= 10u64 && cardinalAr(pluralOperandsU64(value)) == PluralCategory.Few ) || ( value >= 11u64 && value % 100u64 >= 11u64 && value % 100u64 <= 99u64 && cardinalAr(pluralOperandsU64(value)) == PluralCategory.Many ) || ( value >= 100u64 && value % 100u64 <= 2u64 && cardinalAr(pluralOperandsU64(value)) == PluralCategory.Other )
+  law i18n::cardinalCs_boundaries claimed law cardinalCs_boundaries(operands: PluralOperands): (operands.fractionDigitCount == 0u8 || cardinalCs(operands) == PluralCategory.Many) && ( operands.fractionDigitCount != 0u8 || operands.integerDigits != 1u64 || cardinalCs(operands) == PluralCategory.One ) && ( operands.fractionDigitCount != 0u8 || operands.integerDigits < 2u64 || operands.integerDigits > 4u64 || cardinalCs(operands) == PluralCategory.Few ) && ( operands.fractionDigitCount != 0u8 || (operands.integerDigits >= 1u64 && operands.integerDigits <= 4u64) || cardinalCs(operands) == PluralCategory.Other )
+  law i18n::cardinalEn_exact_iff claimed law cardinalEn_exact_iff(operands: PluralOperands): (cardinalEn(operands) == PluralCategory.One) == ( operands.integerDigits == 1u64 && operands.fractionDigitCount == 0u8 && operands.compactDecimalExponent == 0u8 ) && (cardinalEn(operands) == PluralCategory.One || cardinalEn(operands) == PluralCategory.Other)
+  law i18n::cardinalEn_int_spec claimed law cardinalEn_int_spec(value: U64): (value == 1u64 && cardinalEn(pluralOperandsU64(value)) == PluralCategory.One) || (value != 1u64 && cardinalEn(pluralOperandsU64(value)) == PluralCategory.Other)
+  law i18n::cardinalFr_boundaries claimed law cardinalFr_boundaries(value: U64): ((value != 0u64 && value != 1u64) || cardinalFr(pluralOperandsU64(value)) == PluralCategory.One) && ( (value == 0u64 || value % 1_000_000u64 != 0u64) || cardinalFr(pluralOperandsU64(value)) == PluralCategory.Many ) && ( (value <= 1u64 || value % 1_000_000u64 == 0u64) || cardinalFr(pluralOperandsU64(value)) == PluralCategory.Other )
+  law i18n::cardinalOther_always_other claimed law cardinalOther_always_other(operands: PluralOperands): cardinalOther(operands) == PluralCategory.Other
+  law i18n::cardinalPl_boundaries claimed law cardinalPl_boundaries(value: U64): cardinalPl(pluralOperandsU64(value)) != PluralCategory.Other && (value != 1u64 || cardinalPl(pluralOperandsU64(value)) == PluralCategory.One) && ( ( value == 1u64 || value % 10u64 < 2u64 || value % 10u64 > 4u64 || (value % 100u64 >= 12u64 && value % 100u64 <= 14u64) ) || cardinalPl(pluralOperandsU64(value)) == PluralCategory.Few ) && ( ( value == 1u64 || ( value % 10u64 >= 2u64 && value % 10u64 <= 4u64 && (value % 100u64 < 12u64 || value % 100u64 > 14u64) ) ) || cardinalPl(pluralOperandsU64(value)) == PluralCategory.Many )
+  law i18n::cardinalRu_boundaries claimed law cardinalRu_boundaries(value: U64): cardinalRu(pluralOperandsU64(value)) != PluralCategory.Other && ( (value % 10u64 != 1u64 || value % 100u64 == 11u64) || cardinalRu(pluralOperandsU64(value)) == PluralCategory.One ) && ( ( value % 10u64 < 2u64 || value % 10u64 > 4u64 || (value % 100u64 >= 12u64 && value % 100u64 <= 14u64) ) || cardinalRu(pluralOperandsU64(value)) == PluralCategory.Few ) && ( (value % 100u64 < 11u64 || value % 100u64 > 14u64) || cardinalRu(pluralOperandsU64(value)) == PluralCategory.Many )
+  law i18n::cardinalRu_pl_decimal_other claimed law cardinalRu_pl_decimal_other(operands: PluralOperands): operands.fractionDigitCount == 0u8 || (cardinalRu(operands) == PluralCategory.Other && cardinalPl(operands) == PluralCategory.Other)
+  law i18n::clampScale_bound_and_idempotent claimed law clampScale_bound_and_idempotent(scale: U8): clampScale(scale) <= MAX_DECIMAL_SCALE && clampScale(clampScale(scale)) == clampScale(scale)
+  law i18n::decimalFromI64_consistent_with_plural claimed law decimalFromI64_consistent_with_plural(value: I64): decimalFromI64(value).integerPart == pluralOperandsI64(value).integerDigits && decimalFromI64(value).scale == 0u8 && decimalFromI64(value).fractionalDigits == 0u64 && decimalFromI64(value).toPluralOperands() == pluralOperandsI64(value)
+  law i18n::decimalFromI64_safe claimed law decimalFromI64_safe(value: I64): decimalFromI64(value).negative == (value < 0i64) && decimalFromI64(value).fractionalDigits == 0u64 && decimalFromI64(value).scale == 0u8 && (value >= 0i64 || decimalFromI64(value).integerPart > 0u64) && decimalFromI64(-9223372036854775807i64 -% 1i64).integerPart == 9223372036854775808u64 && decimalFromI64(-9223372036854775807i64 -% 1i64).negative
+  law i18n::decimalFromU64_consistent_with_plural claimed law decimalFromU64_consistent_with_plural(value: U64): decimalFromU64(value).integerPart == pluralOperandsU64(value).integerDigits && decimalFromU64(value).toPluralOperands() == pluralOperandsU64(value)
+  law i18n::decimalFromU64_spec claimed law decimalFromU64_spec(value: U64): !decimalFromU64(value).negative && decimalFromU64(value).integerPart == value && decimalFromU64(value).fractionalDigits == 0u64 && decimalFromU64(value).scale == 0u8
+  law i18n::decimalValue_bounds_and_zero_sign claimed law decimalValue_bounds_and_zero_sign( negative: Bool, integerPart: U64, fractionalDigits: U64, scale: U8, ): decimalValue(negative, integerPart, fractionalDigits, scale).scale <= MAX_DECIMAL_SCALE && ( decimalValue(negative, integerPart, fractionalDigits, scale).scale != 0u8 || decimalValue(negative, integerPart, fractionalDigits, scale).fractionalDigits == 0u64 ) && !decimalValue(negative, 0u64, 0u64, scale).negative
+  law i18n::effectiveFracBounds_valid claimed law effectiveFracBounds_valid( minimumFractionDigits: U8, maximumFractionDigits: U8, hasMaximumFractionDigits: Bool, ): effectiveMinFrac(minimumFractionDigits) <= effectiveMaxFrac(minimumFractionDigits, maximumFractionDigits, hasMaximumFractionDigits) && effectiveMaxFrac(minimumFractionDigits, maximumFractionDigits, hasMaximumFractionDigits) <= MAX_DECIMAL_SCALE
+  law i18n::effectiveMinMaxFrac_idempotent_and_monotone claimed law effectiveMinMaxFrac_idempotent_and_monotone( firstMinimum: U8, secondMinimum: U8, firstMaximum: U8, secondMaximum: U8, hasMaximumFractionDigits: Bool, ): effectiveMinFrac(effectiveMinFrac(firstMinimum)) == effectiveMinFrac(firstMinimum) && effectiveMaxFrac( effectiveMinFrac(firstMinimum), effectiveMaxFrac(firstMinimum, firstMaximum, hasMaximumFractionDigits), true, ) == effectiveMaxFrac(firstMinimum, firstMaximum, hasMaximumFractionDigits) && effectiveMaxFrac(firstMinimum, firstMaximum, false) == MAX_DECIMAL_SCALE && (firstMinimum > secondMinimum || effectiveMinFrac(firstMinimum) <= effectiveMinFrac(secondMinimum)) && ( firstMinimum > secondMinimum || firstMaximum > secondMaximum || effectiveMaxFrac(firstMinimum, firstMaximum, hasMaximumFractionDigits) <= effectiveMaxFrac(secondMinimum, secondMaximum, hasMaximumFractionDigits) )
+  law i18n::isRtl_direction_bijection claimed law isRtl_direction_bijection(direction: TextDirection): (direction == TextDirection.Rtl) == isRtl(direction) && (direction == TextDirection.Ltr) == !isRtl(direction)
+  law i18n::ordinalEn_full_spec claimed law ordinalEn_full_spec(value: U64): ( (value % 10u64 != 1u64 || value % 100u64 == 11u64) || ordinalEn(pluralOperandsU64(value)) == PluralCategory.One ) && ( (value % 10u64 != 2u64 || value % 100u64 == 12u64) || ordinalEn(pluralOperandsU64(value)) == PluralCategory.Two ) && ( (value % 10u64 != 3u64 || value % 100u64 == 13u64) || ordinalEn(pluralOperandsU64(value)) == PluralCategory.Few ) && ( ( (value % 10u64 == 1u64 && value % 100u64 != 11u64) || (value % 10u64 == 2u64 && value % 100u64 != 12u64) || (value % 10u64 == 3u64 && value % 100u64 != 13u64) ) || ordinalEn(pluralOperandsU64(value)) == PluralCategory.Other )
+  law i18n::ordinalEn_teens_other claimed law ordinalEn_teens_other(value: U64): (value % 100u64 < 11u64 || value % 100u64 > 13u64) || ordinalEn(pluralOperandsU64(value)) == PluralCategory.Other
+  law i18n::ordinalFr_exact_iff claimed law ordinalFr_exact_iff(operands: PluralOperands): (ordinalFr(operands) == PluralCategory.One) == (operands.fractionDigitsWithoutTrailingZeros == 0u64 && operands.integerDigits == 1u64) && (ordinalFr(operands) == PluralCategory.One || ordinalFr(operands) == PluralCategory.Other)
+  law i18n::ordinalOther_always_other claimed law ordinalOther_always_other(operands: PluralOperands): ordinalOther(operands) == PluralCategory.Other
+  law i18n::parentSpecificity_decreases_by_one claimed law parentSpecificity_decreases_by_one(hasScript: Bool, hasRegion: Bool, hasVariant: Bool): specificityBits(hasScript, hasRegion, hasVariant) == 0u8 || parentSpecificity(hasScript, hasRegion, hasVariant) + 1u8 == specificityBits(hasScript, hasRegion, hasVariant)
+  law i18n::parentSpecificity_strict_decrease claimed law parentSpecificity_strict_decrease(hasScript: Bool, hasRegion: Bool, hasVariant: Bool): specificityBits(hasScript, hasRegion, hasVariant) == 0u8 || parentSpecificity(hasScript, hasRegion, hasVariant) < specificityBits(hasScript, hasRegion, hasVariant)
+  law i18n::parentState_matches_parentSpecificity claimed law parentState_matches_parentSpecificity(hasScript: Bool, hasRegion: Bool, hasVariant: Bool): specificityBits( parentHasScript(hasScript, hasRegion, hasVariant), parentHasRegion(hasScript, hasRegion, hasVariant), parentHasVariant(hasScript, hasRegion, hasVariant), ) == parentSpecificity(hasScript, hasRegion, hasVariant)
+  law i18n::pluralOperandsDecimal_scale_zero claimed law pluralOperandsDecimal_scale_zero(integerPart: I64, fractionalDigits: U64): pluralOperandsDecimal(integerPart, fractionalDigits, 0u8) == pluralOperandsI64(integerPart)
+  law i18n::pluralOperandsDecimal_zero_frac claimed law pluralOperandsDecimal_zero_frac(integerPart: I64, scale: U8): pluralOperandsDecimal(integerPart, 0u64, scale).integerDigits == pluralOperandsI64(integerPart).integerDigits && pluralOperandsDecimal(integerPart, 0u64, scale).fractionDigitCount <= MAX_DECIMAL_SCALE && pluralOperandsDecimal(integerPart, 0u64, scale).fractionDigitCountWithoutTrailingZeros == 0u8 && pluralOperandsDecimal(integerPart, 0u64, scale).fractionDigits == 0u64 && pluralOperandsDecimal(integerPart, 0u64, scale).fractionDigitsWithoutTrailingZeros == 0u64 && pluralOperandsDecimal(integerPart, 0u64, scale).compactDecimalExponent == 0u8
+  law i18n::pluralOperandsI64_min_safe claimed law pluralOperandsI64_min_safe(value: I64): pluralOperandsI64(value).fractionDigitCount == 0u8 && pluralOperandsI64(value).fractionDigitCountWithoutTrailingZeros == 0u8 && pluralOperandsI64(value).fractionDigits == 0u64 && pluralOperandsI64(value).fractionDigitsWithoutTrailingZeros == 0u64 && pluralOperandsI64(value).compactDecimalExponent == 0u8 && (value >= 0i64 || pluralOperandsI64(value).integerDigits > 0u64) && pluralOperandsI64(-9223372036854775807i64 -% 1i64).integerDigits == 9223372036854775808u64
+  law i18n::pluralOperandsI64_nonneg_eq_u64 claimed law pluralOperandsI64_nonneg_eq_u64(value: I64): value < 0i64 || pluralOperandsI64(value) == pluralOperandsU64(value.truncU64())
+  law i18n::pluralOperandsI64_sign_symmetry claimed law pluralOperandsI64_sign_symmetry(value: I64): value == (-9223372036854775807i64 -% 1i64) || pluralOperandsI64(value) == pluralOperandsI64(-value)
+  law i18n::pluralOperandsU64_spec claimed law pluralOperandsU64_spec(value: U64): pluralOperandsU64(value).integerDigits == value && pluralOperandsU64(value).fractionDigitCount == 0u8 && pluralOperandsU64(value).fractionDigitCountWithoutTrailingZeros == 0u8 && pluralOperandsU64(value).fractionDigits == 0u64 && pluralOperandsU64(value).fractionDigitsWithoutTrailingZeros == 0u64 && pluralOperandsU64(value).compactDecimalExponent == 0u8
+  law i18n::resolveDirection_script_overrides_language claimed law resolveDirection_script_overrides_language(scriptIsRtl: Bool, languageIsRtl: Bool): isRtl(resolveDirection(true, scriptIsRtl, languageIsRtl)) == scriptIsRtl
+  law i18n::resolveDirection_uses_language_when_no_script claimed law resolveDirection_uses_language_when_no_script(scriptIsRtl: Bool, languageIsRtl: Bool): isRtl(resolveDirection(false, scriptIsRtl, languageIsRtl)) == languageIsRtl
+  law i18n::specificityBits_bound claimed law specificityBits_bound(hasScript: Bool, hasRegion: Bool, hasVariant: Bool): specificityBits(hasScript, hasRegion, hasVariant) <= 3u8
+dep std
+  def FT_G const code=sha256:69c6c0914b5a04e0e09c37522f4659fd25aeaba9f9f1e976e93eec3ec202500e spec=sha256:b3286a98c283ffe5e8fc79b75c83599b324678821b2ebaf2ddb33d6975948703
+  def FT_POW10 const code=sha256:a7aa390b9d528b314bc716482f7d3792ea20487811d1701e676a8e6243f4d63a spec=sha256:b3286a98c283ffe5e8fc79b75c83599b324678821b2ebaf2ddb33d6975948703
+  def StringBuilder data code=sha256:ee8acf326dedad525ad3edb685d1ef569469b30171e65be54e37ef219cc32913 spec=sha256:6ce234266b760a07bc7c90bb160b68a3206da2c22e1d6d344837eb4d74a668f8
+  def StringBuilder$add fun code=sha256:56900124a4441fbcc59902cf54ffff5fd2799871df7f5b1ab09572d60212657e spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&mut StringBuilder, &Bytes): Unit
+  def StringBuilder$addChar fun code=sha256:5020f2c2de22c5b03e41ead26abce883761cb1756bb62c5008913069442eb9b6 spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&mut StringBuilder, U32): Unit
+  def StringBuilder$addF64 fun code=sha256:92105ca9f14c8eea0b149bdf57d956c2c3b3d4cf0a8efa9b2e935ce06def52e7 spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&mut StringBuilder, F64): Unit
+  def StringBuilder$addFixed fun code=sha256:5a9696a3108d9bebd20cae60d8ee9f4e8f8ab1e55f3234be1ea0706c79c925b9 spec=sha256:3b72eb78da2d892127d42b0e61245d2d00184a3280dea3321874eae174caea3a sig=(&mut StringBuilder, F64, U32): Unit
+  def StringBuilder$addI64 fun code=sha256:a1cb9083683bb8442aa991cb8b4c4937b4d3eb8786d5a19844ace0be3a621b1f spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&mut StringBuilder, I64): Unit
+  def StringBuilder$addU64 fun code=sha256:47df8c5d156d4363cea00a7b3482c6284d16051bc99362e9672b8198460474ef spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&mut StringBuilder, U64): Unit
+  def StringBuilder$build fun code=sha256:fd97a28d9658a1d977cd0f9075bf92c9296928a78ad130773ae326123197a95d spec=sha256:6e1c9dafe4e4f6e67b3587c7b369b1e0b1b8de84d1c4153da24254d521cfbefd sig=(&StringBuilder): Bytes
+  def StringBuilder$clear fun code=sha256:045f9ac043595344f6d883119760e06b0b3f5529c21ee5442278f24e8f4d74c0 spec=sha256:6e1c9dafe4e4f6e67b3587c7b369b1e0b1b8de84d1c4153da24254d521cfbefd sig=(&mut StringBuilder): Unit
+  def StringBuilder$size fun code=sha256:2f85e8673ed43516601987b5077f4d259fe519ad77c0b32917204d9d4c79fb81 spec=sha256:6e1c9dafe4e4f6e67b3587c7b369b1e0b1b8de84d1c4153da24254d521cfbefd sig=(&StringBuilder): U64
+  def bnAdd fun code=sha256:42057d9c34831c3e1fc96f64deadf4e7bbcdca644b28e432a834818894cdd46e spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&mut Buf<U64>, &Buf<U64>): Unit
+  def bnAddSmall fun code=sha256:9befa68b868f2321926a7929e3c248b8451c96fdef839eb4745242650701702b spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&mut Buf<U64>, U64): Unit
+  def bnBit fun code=sha256:d6a2836594c3e69da2382599ca317e2ebc31942b19e6e71f34398068370c6422 spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&Buf<U64>, U64): Bool
+  def bnBits fun code=sha256:ace6c215e7e8401422d1c668682f38790a171c94681acef605be903611d71f90 spec=sha256:6e1c9dafe4e4f6e67b3587c7b369b1e0b1b8de84d1c4153da24254d521cfbefd sig=(&Buf<U64>): U64
+  def bnBitsAt fun code=sha256:25387f1dad98b50a512454273eeda837384498b3d7d8422198b1be30ae4f1707 spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&Buf<U64>, U64): U64
+  def bnCmp fun code=sha256:a824c68915242dddb4f101c05021a95f08c7e24c507bd54c6fbb6b3419ae0392 spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&Buf<U64>, &Buf<U64>): I32
+  def bnDecimal fun code=sha256:4c2906c664f33bfc22abca095000f6c83aeba5ce45dbb8cb3b335cb4cdbb158d spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&mut Bytes, &Buf<U64>): Unit
+  def bnDivSmall fun code=sha256:2768088e8c6e1538bcb449c46727b0e067c15963dd67114670101815a240f879 spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&mut Buf<U64>, U64): U64
+  def bnMulPow10 fun code=sha256:0a68109b1451b97b984772d53322fab0d672f3e02124d0640fa9838ced5f3397 spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&mut Buf<U64>, U64): Unit
+  def bnMulSmall fun code=sha256:5f136bf3ed142e1618e423018236bdf63bdabed45e9a65c019b380732e10299a spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&mut Buf<U64>, U64): Unit
+  def bnOf fun code=sha256:7e3029816d66947af8b48ac941febbfbc92860346d52120b237b9951bf73a294 spec=sha256:6e1c9dafe4e4f6e67b3587c7b369b1e0b1b8de84d1c4153da24254d521cfbefd sig=(U64): Buf<U64>
+  def bnPow2 fun code=sha256:960cdbd154dc3a47d4ca4639ab432b1f64ecd2e9fec92db5c0aba74754ec4f53 spec=sha256:6e1c9dafe4e4f6e67b3587c7b369b1e0b1b8de84d1c4153da24254d521cfbefd sig=(U64): Buf<U64>
+  def bnShl fun code=sha256:74d4a1523b20ffe86747e596d4b12ea9526c3c66fffcd83fe7b1219f91cc0706 spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&mut Buf<U64>, U64): Unit
+  def bnSub fun code=sha256:90b37b9667a151ad8dbbda43ca4c08c4747f13f2f11f9e075c25eaeaa1c136b5 spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&mut Buf<U64>, &Buf<U64>): Unit
+  def bnTrim fun code=sha256:cb734265ad2a60764f4e6a30d99466740fb79a8b1c090a5c84dd0e0c664101e8 spec=sha256:6e1c9dafe4e4f6e67b3587c7b369b1e0b1b8de84d1c4153da24254d521cfbefd sig=(&mut Buf<U64>): Unit
+  def ftDecLen fun code=sha256:b2afb94634908b58f8d54d349bac967cc77b1830d3dbfb1937eaec538cc27200 spec=sha256:6e1c9dafe4e4f6e67b3587c7b369b1e0b1b8de84d1c4153da24254d521cfbefd sig=(U64): U64
+  def ftDigits16 fun code=sha256:2d0d0778746adddca89250acb47c94d28bf8fca25460b7429f822ff5f9b20a48 spec=sha256:6e1c9dafe4e4f6e67b3587c7b369b1e0b1b8de84d1c4153da24254d521cfbefd sig=(U64): (U64, U64)
+  def ftDigits8 fun code=sha256:d95c6f5334082c0995ee550fd8d9c47214adad99b00d753d615385e838d73702 spec=sha256:6e1c9dafe4e4f6e67b3587c7b369b1e0b1b8de84d1c4153da24254d521cfbefd sig=(U64): U64
+  def ftFixed fun code=sha256:f7aca1d52c2ac7344dab464fec79b696803d9d05b44ffb0bfffa2107dec8e6aa spec=sha256:3aa89590b4c670fc4bf054cdbfb5548deca3e7946bcfe7167048d5213303a4b0 sig=(&mut Bytes, U64, U64, U64, I64, U64): Unit
+  def ftFixed64 fun code=sha256:a3b612a85302ca0a362b9f40c34b7e11c8be7f13740056fc62bdbc125989db19 spec=sha256:d70fe46994808940fd238fe925f61fc1553c8923b92d7ab7330234e19c8a644f sig=(&mut Bytes, U64, U64): Bool
+  def ftFixedRef fun code=sha256:a923943b011695c4a164890726e506b033b37fac7340f893b040cdd4ae7ffc77 spec=sha256:3aa89590b4c670fc4bf054cdbfb5548deca3e7946bcfe7167048d5213303a4b0 sig=(&mut Bytes, U64, U64, U64, I64, U64): Unit
+  def ftFormat fun code=sha256:876222774bfe2ee10bb077ecb3662d9a16dea0d1c499d877b0e0def91e9e4a25 spec=sha256:3cac3bf629b824e4a854010f97bcef2dc967db03365ee24b3dde6995536a8b1f sig=(&mut Bytes, U64, U64, U64, I64): Unit
+  def ftFormat64 fun code=sha256:0c8dff0673498fcb40c46945f0809af6d34943f31db88df0474556ade78ce3f6 spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&mut Bytes, U64): Unit
+  def ftFormatGen fun code=sha256:58e7e2e14d1a4f6e58078500a8e2f774b027386855914096638aaf05e6d60a7f spec=sha256:3cac3bf629b824e4a854010f97bcef2dc967db03365ee24b3dde6995536a8b1f sig=(&mut Bytes, U64, U64, U64, I64): Unit
+  def ftFormatRef fun code=sha256:ca39825f1e040676642683af9e0b17894538100f7c9e89e7c66a4e9f2dafb534 spec=sha256:3cac3bf629b824e4a854010f97bcef2dc967db03365ee24b3dde6995536a8b1f sig=(&mut Bytes, U64, U64, U64, I64): Unit
+  def ftLayout fun code=sha256:b6e81f1b16996fb7ce8fe8117e930f8b379ae80969261932fba5c58ece44748b spec=sha256:ba2d689e7bbcf4f8900fc78f4ab032cf4b6104dee7e60cd6a13a70f452a33273 sig=(&mut Bytes, Bool, &Slice<U8>, I64): Unit
+  def ftLayoutDec fun code=sha256:66521842049cce675facbe68ad63602602566748bba135fc0372798c397c2fb6 spec=sha256:6f670533fe86d5cbd05d5427529db47cf48f05451d35392c7c6edfec62809c97 sig=(&mut Bytes, Bool, U64, I64): Unit
+  def ftLog10Pow2 fun code=sha256:d64cfb3d2bbc6ec0772f1c6dce471802f9d0505d4eade1dff61e4a3921ef3bec spec=sha256:6e1c9dafe4e4f6e67b3587c7b369b1e0b1b8de84d1c4153da24254d521cfbefd sig=(I64): I64
+  def ftPushDec fun code=sha256:f77e98e2f9d0d9707d39dfce05c9e4fcbc44af769042eaa30a6d2ec405994a68 spec=sha256:1ba46e0f0f8ea7a49eb50decd6068bccfed1f9390e50bab886f74fafd8167830 sig=(&mut Bytes, U64): Unit
+  def ftShortest fun code=sha256:6680b5f44305382f29874e2138dd59e5f277f6a4a46e4652a8c6f934f2414fa8 spec=sha256:ba2d689e7bbcf4f8900fc78f4ab032cf4b6104dee7e60cd6a13a70f452a33273 sig=(U64, I64, U64, I64): Tuple$2<Bytes, I64>
+  def isScalar fun code=sha256:9b4c8ea9a2c21d97bab7ce225a5a724243be4c3766f9523381183c46cf28fddd spec=sha256:6e1c9dafe4e4f6e67b3587c7b369b1e0b1b8de84d1c4153da24254d521cfbefd sig=(U32): Bool
+  def std::/math::floattext::FT_FB const code=sha256:b7810a3307362ba893447b50a7f162df6675f145bea4ff47e8e531b7e05bcf55 spec=sha256:b3286a98c283ffe5e8fc79b75c83599b324678821b2ebaf2ddb33d6975948703
+  def std::/math::floattext::FT_KB const code=sha256:8cd845d10239d7cd0d912fb72f06039107067e8fd6187ee0c402ae8282b3ead5 spec=sha256:b3286a98c283ffe5e8fc79b75c83599b324678821b2ebaf2ddb33d6975948703
+  def std::/math::floattext::ftFlog10Pow2 fun code=sha256:e80c04139e583fa770ffdf12eb43d4cc79dd623aa03b335dbe817024f381d168 spec=sha256:6e1c9dafe4e4f6e67b3587c7b369b1e0b1b8de84d1c4153da24254d521cfbefd sig=(I64): I64
+  def std::/math::floattext::ftFlog10ThreeQuartersPow2 fun code=sha256:0e0eb847901a692ddab8a6ca573b746197505c0c6f7800477fdb573f9671e82c spec=sha256:6e1c9dafe4e4f6e67b3587c7b369b1e0b1b8de84d1c4153da24254d521cfbefd sig=(I64): I64
+  def std::/math::floattext::ftFlog2Pow10 fun code=sha256:e1dc69fcab3278b0e07ed9c64d58ca033e7c9d02b9d9b92ef4e73405884e59d8 spec=sha256:6e1c9dafe4e4f6e67b3587c7b369b1e0b1b8de84d1c4153da24254d521cfbefd sig=(I64): I64
+  def std::/math::floattext::ftFormat64Fast fun code=sha256:737a417e103b5454cf06c0d3d69320e6c3f7cb1ec1614b0ffdba5bd2d398d161 spec=sha256:6f670533fe86d5cbd05d5427529db47cf48f05451d35392c7c6edfec62809c97 sig=(&mut Bytes, Bool, U64, U64): Bool
+  def std::/math::floattext::ftRop fun code=sha256:d8983b7a76daeb4e232d14707897b10b221289798cf7b93a4822c4d56e5997d6 spec=sha256:3b72eb78da2d892127d42b0e61245d2d00184a3280dea3321874eae174caea3a sig=(U64, U64, U64): U64
+  def std::/math::floattext::ftRop32 fun code=sha256:005a24b86ec8a8f701161048e04577b6b8b3c2ca1042277529036bad878fe035 spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(U64, U64): U64
+  def std::/math::floattext::ftSchubfach32 fun code=sha256:ab3d25918ffd44eb9b045f58001acdc08ffad9879bec88d30a6c9c905b48463c spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(I64, U64): (U64, I64)
+  def std::/math::floattext::ftSchubfach64 fun code=sha256:2d1c6b470b625e304fae858ff8287426b0f7049a1c589f30e0c5cc195de5f3f1 spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(I64, U64): (U64, I64)
+  def std::/math::floattext::ftWriteDigits fun code=sha256:6d4b31a3a7a8fb37aeb7db49046fe337fadc68c2c6f9637311d8deeab795d6b0 spec=sha256:ba2d689e7bbcf4f8900fc78f4ab032cf4b6104dee7e60cd6a13a70f452a33273 sig=(&mut Array<U8, 48>, U64, U64, U64): U64
+  def stringBuilder fun code=sha256:e0a7a398e508cdba1dd084c75422e3ab5ccd88020ee4af7d168ae6b0df3236c1 spec=sha256:2f14855bd8e7a11fe42d40e09c1ecbb006104829b6980dcab08d116700da3bc2 sig=(): StringBuilder
+  def utf8Encode fun code=sha256:7a660559700f08defc051eda2687673608523384a7c4eb2f761138ff1fbc1812 spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&mut Bytes, U32): Bool
+  intrinsic mulHi
+  intrinsic mulWide
+  intrinsic prim.float
+  intrinsic prim.scalar
+  intrinsic prim.vec
+  intrinsic uabs
+  requires std::/math::floattext::ftFormat64Fast#1 be >= 1u64
+  requires std::/math::floattext::ftFormat64Fast#2 be <= 2045u64
+  requires std::/math::floattext::ftFormat64Fast#3 c < 9007199254740992u64
+  requires std::/math::floattext::ftWriteDigits#1 n >= 1u64
+  requires std::/math::floattext::ftWriteDigits#2 n <= 20u64

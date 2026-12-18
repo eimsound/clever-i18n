@@ -1,0 +1,25 @@
+package i18n.compiler
+
+import i18n.*
+import std.strings.*
+
+// Small string-building helpers shared across compiler passes.
+
+internal fun joinStrings(items: &Buf<String>, separator: &String): String {
+  var builder = stringBuilder()
+  for (i in 0u64 until items.len) {
+    if (i > 0u64) { builder.add(separator) }
+    builder.add(items[i])
+  }
+  builder.build()
+}
+
+internal fun joinCommaSpace(items: &Buf<String>): String = joinStrings(items, ", ")
+
+internal fun wrapFsiPdi(text: &String): String {
+  var builder = stringBuilder()
+  builder.addFsi()
+  builder.add(text)
+  builder.addPdi()
+  builder.build()
+}

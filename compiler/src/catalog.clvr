@@ -1,0 +1,192 @@
+package i18n.compiler
+
+// Raw and inlined per-locale catalogs, fallback entry lookup, and canonical entry order.
+
+data LocatedMessage(val hasFile: Bool, val file: String, val message: RawMessage)
+
+data LocatedTerm(val hasFile: Bool, val file: String, val term: RawTerm)
+
+data LocaleCatalog(
+  val messages: Buf<LocatedMessage>,
+  val messagesById: StrU64Index,
+  val terms: Buf<LocatedTerm>,
+  val termsById: StrU64Index,
+)
+
+internal fun localeCatalogNew(): LocaleCatalog =
+  LocaleCatalog(Buf<LocatedMessage>(), strIndexNew(), Buf<LocatedTerm>(), strIndexNew())
+
+internal fun cloneMessageAnns(annotations: &MessageAnnotations): MessageAnnotations =
+  MessageAnnotations(
+    annotations.parameters.share(),
+    annotations.pluralKinds.share(),
+    annotations.hasDefaultPlural,
+    annotations.defaultPluralKind,
+    annotations.defaultPluralSpan,
+  )
+
+private fun cloneRawMessage(message: &RawMessage): RawMessage = RawMessage(
+  message.id.share(),
+  message.span,
+  message.hasValue,
+  message.valuePatternIndex,
+  message.attributes.share(),
+  cloneMessageAnns(message.annotations),
+)
+
+private fun cloneRawTerm(term: &RawTerm): RawTerm =
+  RawTerm(term.id.share(), term.span, term.valuePatternIndex, term.attributes.share())
+
+internal fun mergeLocaleResources(resources: &Buf<RawResource>): LocaleCatalog {
+  var messages = Buf<LocatedMessage>()
+  var messagesById = strIndexNew()
+  var terms = Buf<LocatedTerm>()
+  var termsById = strIndexNew()
+
+  for (resourceIndex in 0u64 until resources.len) {
+    val hasFile = resources[resourceIndex].hasFile
+    val file = resources[resourceIndex].file.share()
+    val resourceMessages = resources[resourceIndex].messages.share()
+    for (i in 0u64 until resourceMessages.len) {
+      val id = resourceMessages[i].id.share()
+      if (!strIndexContains(messagesById, id)) {
+        strIndexInsert(messagesById, id, messages.len)
+        messages.push(LocatedMessage(hasFile, file.share(), cloneRawMessage(resourceMessages[i])))
+      }
+    }
+    val resourceTerms = resources[resourceIndex].terms.share()
+    for (i in 0u64 until resourceTerms.len) {
+      val id = resourceTerms[i].id.share()
+      if (!strIndexContains(termsById, id)) {
+        strIndexInsert(termsById, id, terms.len)
+        terms.push(LocatedTerm(hasFile, file.share(), cloneRawTerm(resourceTerms[i])))
+      }
+    }
+  }
+
+  LocaleCatalog(messages, messagesById, terms, termsById)
+}
+
+// ---- Inlined Locale Catalog ----
+
+data InlinedAttribute(
+  val id: String,
+  val span: SourceSpan,
+  val patternIndex: U64,
+  val annotations: MessageAnnotations,
+)
+
+data InlinedMessage(
+  val id: String,
+  val hasFile: Bool,
+  val file: String,
+  val span: SourceSpan,
+  val hasValue: Bool,
+  val valuePatternIndex: U64,
+  val attributes: Buf<InlinedAttribute>,
+  val annotations: MessageAnnotations,
+)
+
+data InlinedLocaleCatalog(
+  val messages: Buf<InlinedMessage>,
+  val messagesById: StrU64Index,
+)
+
+data EntryLookupHit(
+  val found: Bool,
+  val hasFile: Bool,
+  val file: String,
+  val span: SourceSpan,
+  val patternIndex: U64,
+  val annotations: MessageAnnotations,
+)
+
+internal fun lookupInlinedEntry(
+  catalog: &InlinedLocaleCatalog,
+  messageId: &String,
+  hasAttribute: Bool,
+  attributeId: &String,
+): EntryLookupHit {
+  val indexOption = strIndexGet(catalog.messagesById, messageId)
+  val index = when (indexOption) {
+    is Some -> indexOption.value
+    None -> return EntryLookupHit(false, false, "", zeroSpan(), 0u64, messageAnnotationsEmpty())
+  }
+  val hasFile = catalog.messages[index].hasFile
+  val file = catalog.messages[index].file.share()
+  if (!hasAttribute) {
+    if (!catalog.messages[index].hasValue) {
+      return EntryLookupHit(false, false, "", zeroSpan(), 0u64, messageAnnotationsEmpty())
+    }
+    return EntryLookupHit(
+      true,
+      hasFile,
+      file,
+      catalog.messages[index].span,
+      catalog.messages[index].valuePatternIndex,
+      cloneMessageAnns(catalog.messages[index].annotations),
+    )
+  }
+  val attributes = catalog.messages[index].attributes.share()
+  for (i in 0u64 until attributes.len) {
+    if (attributes[i].id == attributeId) {
+      return EntryLookupHit(
+        true,
+        hasFile,
+        file,
+        attributes[i].span,
+        attributes[i].patternIndex,
+        cloneMessageAnns(attributes[i].annotations),
+      )
+    }
+  }
+  EntryLookupHit(false, false, "", zeroSpan(), 0u64, messageAnnotationsEmpty())
+}
+
+data CanonicalEntrySpec(
+  val ftlKey: String,
+  val messageId: String,
+  val hasAttribute: Bool,
+  val attributeId: String,
+  val defaultHasFile: Bool,
+  val defaultFile: String,
+  val defaultSpan: SourceSpan,
+)
+
+internal fun buildCanonicalEntries(defaultCatalog: &InlinedLocaleCatalog): Buf<CanonicalEntrySpec> {
+  var specifications = Buf<CanonicalEntrySpec>()
+  for (i in 0u64 until defaultCatalog.messages.len) {
+    val messageId = defaultCatalog.messages[i].id.share()
+    val hasFile = defaultCatalog.messages[i].hasFile
+    val file = defaultCatalog.messages[i].file.share()
+    if (defaultCatalog.messages[i].hasValue) {
+      specifications.push(
+        CanonicalEntrySpec(
+          messageId.share(),
+          messageId.share(),
+          false,
+          "",
+          hasFile,
+          file.share(),
+          defaultCatalog.messages[i].span,
+        ),
+      )
+    }
+    val attributes = defaultCatalog.messages[i].attributes.share()
+    for (j in 0u64 until attributes.len) {
+      val attributeId = attributes[j].id.share()
+      specifications.push(
+        CanonicalEntrySpec(
+          "$messageId.$attributeId",
+          messageId.share(),
+          true,
+          attributeId,
+          hasFile,
+          file.share(),
+          attributes[j].span,
+        ),
+      )
+    }
+  }
+  specifications
+}

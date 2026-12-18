@@ -1,0 +1,171 @@
+package i18n.compiler
+
+// Annotation display, plural-kind unification, and plural select checks
+// (`E4004`/`E4005`).
+
+internal fun formatParamAnnotation(annotation: &ParamTypeAnnotation): String = when (annotation) {
+  ParamTypeAnnotation.String -> "String"
+  ParamTypeAnnotation.I64 -> "I64"
+  ParamTypeAnnotation.U64 -> "U64"
+  ParamTypeAnnotation.Decimal -> "Decimal"
+  ParamTypeAnnotation.DateTime -> "DateTime"
+  is ParamTypeAnnotation.Enum -> "Enum(${joinCommaSpace(annotation.variants)})"
+}
+
+private fun pluralKindStr(kind: PluralKind): String = when (kind) {
+  PluralKind.Cardinal -> "cardinal"
+  PluralKind.Ordinal -> "ordinal"
+}
+
+internal fun unifyPluralKinds(
+  ftlKey: &String,
+  parameterName: &String,
+  localeInputs: &Buf<EntryLocaleInput>,
+  annotations: &Buf<PluralAnnSite>,
+  diagnostics: &mut Diagnostics,
+): PluralAnnSite? {
+  if (annotations.len == 0u64) { return null }
+  val firstSourceIndex = annotations[0u64].sourceIndex
+  val firstKind = annotations[0u64].kind
+  val firstSpan = annotations[0u64].span
+  val firstLocale = localeInputs[firstSourceIndex].canonicalLocale.share()
+  for (i in 1u64 until annotations.len) {
+    val otherSourceIndex = annotations[i].sourceIndex
+    val otherKind = annotations[i].kind
+    val otherSpan = annotations[i].span
+    if (otherKind != firstKind) {
+      val otherLocale = localeInputs[otherSourceIndex].canonicalLocale.share()
+      diagnostics.push(
+        diagError(
+          DiagCode.E4004,
+          "conflicting `@plural` kind for `\$$parameterName` in `$ftlKey`: `${pluralKindStr(firstKind)}` in `$firstLocale` vs `${pluralKindStr(otherKind)}` in `$otherLocale`",
+        )
+          .withOptFile(
+            localeInputs[otherSourceIndex].hasFile,
+            localeInputs[otherSourceIndex].file.share(),
+          )
+          .withSpan(otherSpan),
+      )
+    }
+  }
+  Some(PluralAnnSite(firstSourceIndex, firstKind, firstSpan))
+}
+
+internal fun resolvePluralKind(
+  ftlKey: &String,
+  parameterName: &String,
+  localeInputs: &Buf<EntryLocaleInput>,
+  explicit: &PluralAnnSite?,
+  unscoped: &Buf<PluralAnnSite>,
+  diagnostics: &mut Diagnostics,
+): PluralKind {
+  when (explicit) {
+    is Some -> {
+      val explicitSourceIndex = explicit.value.sourceIndex
+      val explicitKind = explicit.value.kind
+      val explicitLocale = localeInputs[explicitSourceIndex].canonicalLocale.share()
+      for (i in 0u64 until unscoped.len) {
+        val otherSourceIndex = unscoped[i].sourceIndex
+        val otherKind = unscoped[i].kind
+        val otherSpan = unscoped[i].span
+        if (otherKind != explicitKind) {
+          val otherLocale = localeInputs[otherSourceIndex].canonicalLocale.share()
+          diagnostics.push(
+            diagError(
+              DiagCode.E4004,
+              "conflicting `@plural` kind for `\$$parameterName` in `$ftlKey`: `${pluralKindStr(explicitKind)}` in `$explicitLocale` vs `${pluralKindStr(otherKind)}` in `$otherLocale`",
+            )
+              .withOptFile(
+                localeInputs[otherSourceIndex].hasFile,
+                localeInputs[otherSourceIndex].file.share(),
+              )
+              .withSpan(otherSpan),
+          )
+        }
+      }
+      return explicitKind
+    }
+    None -> {}
+  }
+
+  val unified = unifyPluralKinds(ftlKey, parameterName, localeInputs, unscoped, diagnostics)
+  when (unified) {
+    is Some -> unified.value.kind
+    None -> PluralKind.Cardinal
+  }
+}
+
+internal fun validatePluralSelects(
+  inlinedArena: &InlinedArena,
+  ftlKey: &String,
+  parameterName: &String,
+  parameterType: ParamType,
+  localeInputs: &Buf<EntryLocaleInput>,
+  selectSites: &Buf<SelectSite>,
+  diagnostics: &mut Diagnostics,
+) {
+  for (i in 0u64 until selectSites.len) {
+    val sourceIndex = selectSites[i].sourceIndex
+    val selectIndex = selectSites[i].selectIndex
+    val locale = localeInputs[sourceIndex].canonicalLocale.share()
+    val hasFile = localeInputs[sourceIndex].hasFile
+    val file = localeInputs[sourceIndex].file.share()
+    val variants = inlinedArena.selects[selectIndex].variants
+    for (j in variants.start until variants.end) {
+      val variantSpan = inlinedArena.variants[j].span
+      val key = cloneRawVariantKey(inlinedArena.variants[j].key)
+      when (key) {
+        is RawVariantKey.Identifier -> {
+          val identifier = key.name.share()
+          if (pluralCategoryFromKeyword(identifier) == null) {
+            diagnostics.push(
+              diagError(
+                DiagCode.E4005,
+                "unknown CLDR plural category `$identifier` for `\$$parameterName` in locale `$locale` for `$ftlKey`",
+              )
+                .withOptFile(hasFile, file.share())
+                .withSpan(variantSpan)
+                .withHelp(
+                  "valid CLDR plural categories are `zero`, `one`, `two`, `few`, `many`, `other` (or exact integer keys like `[0]`)",
+                ),
+            )
+          }
+        }
+        is RawVariantKey.Number -> {
+          val raw = key.raw.share()
+          val numberValue = key.value
+          when (numberValue) {
+            is NumberValue.Int -> {
+              if (parameterType == ParamType.U64 && numberValue.value < 0i64) {
+                diagnostics.push(
+                  diagError(
+                    DiagCode.E4004,
+                    "negative numeric variant key `$raw` on `U64` parameter `\$$parameterName` in locale `$locale` for `$ftlKey`",
+                  )
+                    .withOptFile(hasFile, file.share())
+                    .withSpan(variantSpan)
+                    .withHelp("use a non-negative variant key or change the parameter type to `I64`"),
+                )
+              }
+            }
+            is NumberValue.Decimal -> {
+              if (parameterType != ParamType.Decimal) {
+                diagnostics.push(
+                  diagError(
+                    DiagCode.E4004,
+                    "decimal variant key `$raw` on `${paramTypeDisplay(parameterType)}` parameter `\$$parameterName` in locale `$locale` for `$ftlKey` requires `Decimal`",
+                  )
+                    .withOptFile(hasFile, file.share())
+                    .withSpan(variantSpan)
+                    .withHelp(
+                      "annotate `# @param $parameterName: Decimal` or use an integer variant key",
+                    ),
+                )
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

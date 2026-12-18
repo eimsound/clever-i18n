@@ -1,0 +1,970 @@
+package i18n.compiler
+
+// Cross-locale parameter type inference and unification (`E4004`), and enum type registration
+// (`E5001`/`E5002`).
+
+// The parameter being resolved and the entry it belongs to.
+private data ParamSubject(
+  val ftlKey: String,
+  val messageId: String,
+  val hasAttribute: Bool,
+  val attributeId: String,
+  val name: String,
+)
+
+// Every annotation and usage of one parameter across its defining locales.
+private data ParamUsage(
+  val parameterAnnotations: Buf<AnnSite>,
+  val explicitPluralAnnotations: Buf<PluralAnnSite>,
+  val unscopedPluralAnnotations: Buf<PluralAnnSite>,
+  val plainInterpolations: Buf<UsageSite>,
+  val selectSites: Buf<SelectSite>,
+  val numberCallSites: Buf<UsageSite>,
+  val datetimeCallSites: Buf<UsageSite>,
+)
+
+// `E4004` located in the locale file that `input` came from.
+private fun paramTypeError(
+  input: &EntryLocaleInput,
+  span: SourceSpan,
+  message: String,
+): Diagnostic =
+  diagError(DiagCode.E4004, message).withOptFile(input.hasFile, input.file.share()).withSpan(span)
+
+private fun registerEnumDef(
+  subject: &ParamSubject,
+  variantKeys: &Buf<String>,
+  input: &EntryLocaleInput,
+  span: SourceSpan,
+  enums: &mut Buf<EnumDef>,
+  usedTypeNames: &mut Map<String, U64>,
+  usedTypeOwners: &mut Buf<String>,
+  diagnostics: &mut Diagnostics,
+): ParamResolution {
+  val ftlKey = subject.ftlKey.share()
+  val parameterName = subject.name.share()
+  val attributeOption: String? =
+    if (subject.hasAttribute) { Some(subject.attributeId.share()) } else { null }
+  val enumName =
+    "${entryToPascalCase(subject.messageId, attributeOption)}${toPascalCase(parameterName)}"
+
+  if (
+    !isValidCleverTypeIdent(enumName) ||
+      isCleverKeyword(enumName) ||
+      isReservedTypeName(enumName)
+  ) {
+    diagnostics.push(
+      diagError(
+        DiagCode.E5002,
+        "generated enum name `$enumName` for `\$$parameterName` in `$ftlKey` conflicts with a reserved CleverLang identifier or built-in type",
+      )
+        .withOptFile(input.hasFile, input.file.share())
+        .withSpan(span),
+    )
+    return ParamResolution.Poisoned
+  }
+
+  val previousOwnerOption = usedTypeNames.get(enumName)
+  when (previousOwnerOption) {
+    is Some -> {
+      val previousOwner = usedTypeOwners[previousOwnerOption.value].share()
+      diagnostics.push(
+        diagError(
+          DiagCode.E5001,
+          "generated enum name `$enumName` for `\$$parameterName` in `$ftlKey` collides with `$previousOwner`",
+        )
+          .withOptFile(input.hasFile, input.file.share())
+          .withSpan(span),
+      )
+      return ParamResolution.Poisoned
+    }
+    None -> {}
+  }
+
+  var variants = Buf<EnumVariantDef>()
+  var lookup = Buf<VariantLookupEntry>()
+  var seenCleverIndex = Map<String, U64>()
+  var seenCleverKeys = Buf<String>()
+
+  for (i in 0u64 until variantKeys.len) {
+    val key = variantKeys[i].share()
+    val cleverName = toPascalCase(key)
+    if (!isValidCleverTypeIdent(cleverName) || isCleverKeyword(cleverName)) {
+      diagnostics.push(
+        diagError(
+          DiagCode.E5002,
+          "enum variant `$key` of `$enumName` (in `$ftlKey`) maps to reserved or invalid CleverLang identifier `$cleverName`",
+        )
+          .withOptFile(input.hasFile, input.file.share())
+          .withSpan(span),
+      )
+    } else {
+      val previousOption = seenCleverIndex.get(cleverName)
+      when (previousOption) {
+        is Some -> {
+          val previousKey = seenCleverKeys[previousOption.value].share()
+          diagnostics.push(
+            diagError(
+              DiagCode.E5001,
+              "enum variant `$key` collides with `$previousKey` in `$enumName` (both map to `$cleverName`)",
+            )
+              .withOptFile(input.hasFile, input.file.share())
+              .withSpan(span),
+          )
+        }
+        None -> {
+          val variantIndex = variants.len
+          seenCleverIndex.set(cleverName.share(), seenCleverKeys.len)
+          seenCleverKeys.push(key.share())
+          lookup.push(VariantLookupEntry(key.share(), variantIndex, cleverName.share()))
+          variants.push(EnumVariantDef(key, cleverName))
+        }
+      }
+    }
+  }
+
+  val id = enums.len
+  usedTypeNames.set(enumName.share(), usedTypeOwners.len)
+  usedTypeOwners.push("$ftlKey.\$$parameterName")
+  enums.push(EnumDef(id, enumName, ftlKey, parameterName, variants))
+  ParamResolution.Enum(id, lookup)
+}
+
+private partial fun collectParamUsage(
+  inlinedArena: &InlinedArena,
+  parameterName: &String,
+  localeInputs: &Buf<EntryLocaleInput>,
+): ParamUsage {
+  var parameterAnnotations = Buf<AnnSite>()
+  var explicitPluralAnnotations = Buf<PluralAnnSite>()
+  var unscopedPluralAnnotations = Buf<PluralAnnSite>()
+  var plainInterpolations = Buf<UsageSite>()
+  var selectSites = Buf<SelectSite>()
+  var numberCallSites = Buf<UsageSite>()
+  var datetimeCallSites = Buf<UsageSite>()
+
+  for (sourceIndex in 0u64 until localeInputs.len) {
+    val parameterIndexOption = localeInputs[sourceIndex].annotations.findParamIdx(parameterName)
+    when (parameterIndexOption) {
+      is Some -> {
+        val parameterIndex = parameterIndexOption.value
+        val annotation =
+          cloneParamTypeAnn(localeInputs[sourceIndex].annotations.parameters[parameterIndex].parameterType)
+        val span = localeInputs[sourceIndex].annotations.parameters[parameterIndex].span
+        parameterAnnotations.push(AnnSite(sourceIndex, annotation, span))
+      }
+      None -> {}
+    }
+
+    var foundExplicit = false
+    val pluralKinds = localeInputs[sourceIndex].annotations.pluralKinds.share()
+    for (k in 0u64 until pluralKinds.len) {
+      if (!foundExplicit && pluralKinds[k].name == parameterName) {
+        foundExplicit = true
+        explicitPluralAnnotations.push(
+          PluralAnnSite(sourceIndex, pluralKinds[k].kind, pluralKinds[k].span),
+        )
+      }
+    }
+    val firstSelect = selectSites.len
+    collectVarUsages(
+      inlinedArena,
+      sourceIndex,
+      localeInputs[sourceIndex].patternIndex,
+      parameterName,
+      plainInterpolations,
+      selectSites,
+      numberCallSites,
+      datetimeCallSites,
+    )
+    if (
+      !foundExplicit &&
+        localeInputs[sourceIndex].annotations.hasDefaultPlural &&
+        selectSites.len > firstSelect
+    ) {
+      unscopedPluralAnnotations.push(
+        PluralAnnSite(
+          sourceIndex,
+          localeInputs[sourceIndex].annotations.defaultPluralKind,
+          localeInputs[sourceIndex].annotations.defaultPluralSpan,
+        ),
+      )
+    }
+  }
+
+  ParamUsage(
+    parameterAnnotations,
+    explicitPluralAnnotations,
+    unscopedPluralAnnotations,
+    plainInterpolations,
+    selectSites,
+    numberCallSites,
+    datetimeCallSites,
+  )
+}
+
+// Returns `true` when any locale's `@param` type disagrees with the first annotated locale.
+private fun reportAnnotationConflicts(
+  subject: &ParamSubject,
+  annotations: &Buf<AnnSite>,
+  localeInputs: &Buf<EntryLocaleInput>,
+  diagnostics: &mut Diagnostics,
+): Bool {
+  var conflict = false
+  for (i in 1u64 until annotations.len) {
+    if (!paramAnnotationsCompatible(annotations[0u64].annotation, annotations[i].annotation)) {
+      conflict = true
+      val firstLocale = localeInputs[annotations[0u64].sourceIndex].canonicalLocale.share()
+      val otherLocale = localeInputs[annotations[i].sourceIndex].canonicalLocale.share()
+      diagnostics.push(
+        paramTypeError(
+          localeInputs[annotations[i].sourceIndex],
+          annotations[i].span,
+          "conflicting `@param` type annotation for `\$${subject.name}` in `${subject.ftlKey}`: `${formatParamAnnotation(annotations[0u64].annotation)}` in `$firstLocale` vs `${formatParamAnnotation(annotations[i].annotation)}` in `$otherLocale`",
+        ),
+      )
+    }
+  }
+  conflict
+}
+
+// Reports an explicit `@plural` on a parameter that cannot be plural. Returns whether one existed.
+private fun rejectExplicitPlural(
+  explicitPlural: &PluralAnnSite?,
+  message: String,
+  localeInputs: &Buf<EntryLocaleInput>,
+  diagnostics: &mut Diagnostics,
+): Bool {
+  when (explicitPlural) {
+    is Some -> {
+      val site = explicitPlural.value
+      diagnostics.push(paramTypeError(localeInputs[site.sourceIndex], site.span, message))
+      true
+    }
+    None -> false
+  }
+}
+
+// Reports every `functionName(...)` call that a parameter annotated as `typeLabel` cannot be passed to.
+private fun rejectFormatterCalls(
+  subject: &ParamSubject,
+  typeLabel: &String,
+  functionName: &String,
+  sites: &Buf<UsageSite>,
+  localeInputs: &Buf<EntryLocaleInput>,
+  diagnostics: &mut Diagnostics,
+) {
+  for (i in 0u64 until sites.len) {
+    val site = sites[i]
+    val locale = localeInputs[site.sourceIndex].canonicalLocale.share()
+    diagnostics.push(
+      paramTypeError(
+        localeInputs[site.sourceIndex],
+        site.span,
+        "`$typeLabel` parameter `\$${subject.name}` in `${subject.ftlKey}` cannot be passed to `$functionName(...)` in locale `$locale`",
+      ),
+    )
+  }
+}
+
+// ---- Parameters with an explicit `@param` type ----
+
+private fun checkDateTimeParam(
+  inlinedArena: &InlinedArena,
+  subject: &ParamSubject,
+  usage: &ParamUsage,
+  explicitPlural: &PluralAnnSite?,
+  localeInputs: &Buf<EntryLocaleInput>,
+  diagnostics: &mut Diagnostics,
+) {
+  val _ = rejectExplicitPlural(
+    explicitPlural,
+    "parameter `\$${subject.name}` in `${subject.ftlKey}` is annotated as `DateTime` and cannot have a `@plural` directive",
+    localeInputs,
+    diagnostics,
+  )
+  rejectFormatterCalls(
+    subject,
+    "DateTime",
+    "NUMBER",
+    usage.numberCallSites,
+    localeInputs,
+    diagnostics,
+  )
+  for (i in 0u64 until usage.selectSites.len) {
+    val site = usage.selectSites[i]
+    val locale = localeInputs[site.sourceIndex].canonicalLocale.share()
+    diagnostics.push(
+      paramTypeError(
+        localeInputs[site.sourceIndex],
+        inlinedArena.selects[site.selectIndex].span,
+        "`DateTime` parameter `\$${subject.name}` in `${subject.ftlKey}` cannot be used as a select selector in locale `$locale`",
+      ),
+    )
+  }
+}
+
+// Shared by `Decimal`, `I64`, and `U64` annotations.
+private fun resolveNumericParam(
+  inlinedArena: &InlinedArena,
+  subject: &ParamSubject,
+  parameterType: ParamType,
+  usage: &ParamUsage,
+  explicitPlural: &PluralAnnSite?,
+  localeInputs: &Buf<EntryLocaleInput>,
+  diagnostics: &mut Diagnostics,
+): ParamResolution {
+  rejectFormatterCalls(
+    subject,
+    paramTypeDisplay(parameterType),
+    "DATETIME",
+    usage.datetimeCallSites,
+    localeInputs,
+    diagnostics,
+  )
+  resolvePluralParam(
+    inlinedArena,
+    subject,
+    parameterType,
+    usage,
+    explicitPlural,
+    localeInputs,
+    diagnostics,
+  )
+}
+
+private fun resolvePluralParam(
+  inlinedArena: &InlinedArena,
+  subject: &ParamSubject,
+  parameterType: ParamType,
+  usage: &ParamUsage,
+  explicitPlural: &PluralAnnSite?,
+  localeInputs: &Buf<EntryLocaleInput>,
+  diagnostics: &mut Diagnostics,
+): ParamResolution {
+  val kind = resolvePluralKind(
+    subject.ftlKey,
+    subject.name,
+    localeInputs,
+    explicitPlural,
+    usage.unscopedPluralAnnotations,
+    diagnostics,
+  )
+  validatePluralSelects(
+    inlinedArena,
+    subject.ftlKey,
+    subject.name,
+    parameterType,
+    localeInputs,
+    usage.selectSites,
+    diagnostics,
+  )
+  ParamResolution.Plural(parameterType, kind)
+}
+
+// Checks every variant key selected on an `Enum(...)` parameter against its declared variants.
+private fun checkEnumSelects(
+  inlinedArena: &InlinedArena,
+  subject: &ParamSubject,
+  declared: &Buf<String>,
+  selectSites: &Buf<SelectSite>,
+  localeInputs: &Buf<EntryLocaleInput>,
+  diagnostics: &mut Diagnostics,
+) {
+  var allowed = Set<String>()
+  for (i in 0u64 until declared.len) {
+    val _ = allowed.add(declared[i].share())
+  }
+  val joinedDeclared = joinCommaSpace(declared)
+  for (i in 0u64 until selectSites.len) {
+    val site = selectSites[i]
+    val locale = localeInputs[site.sourceIndex].canonicalLocale.share()
+    if (inlinedArena.selects[site.selectIndex].hasNumberOptions) {
+      diagnostics.push(
+        paramTypeError(
+          localeInputs[site.sourceIndex],
+          inlinedArena.selects[site.selectIndex].selectorSpan,
+          "`Enum` parameter `\$${subject.name}` in `${subject.ftlKey}` cannot be passed to `NUMBER(...)` selector in locale `$locale`",
+        ),
+      )
+    } else {
+      val variants = inlinedArena.selects[site.selectIndex].variants
+      for (j in variants.start until variants.end) {
+        val key = cloneRawVariantKey(inlinedArena.variants[j].key)
+        when (key) {
+          is RawVariantKey.Identifier -> {
+            if (!allowed.contains(key.name)) {
+              diagnostics.push(
+                paramTypeError(
+                  localeInputs[site.sourceIndex],
+                  inlinedArena.variants[j].span,
+                  "variant key `${key.name}` on `\$${subject.name}` in locale `$locale` for `${subject.ftlKey}` is not declared in `Enum($joinedDeclared)`",
+                ),
+              )
+            }
+          }
+          is RawVariantKey.Number -> {
+            diagnostics.push(
+              paramTypeError(
+                localeInputs[site.sourceIndex],
+                inlinedArena.variants[j].span,
+                "numeric variant key `${key.raw}` on `\$${subject.name}` in locale `$locale` for `${subject.ftlKey}` is incompatible with `Enum(...)`",
+              ),
+            )
+          }
+        }
+      }
+    }
+  }
+}
+
+private fun checkEnumParam(
+  inlinedArena: &InlinedArena,
+  subject: &ParamSubject,
+  declared: &Buf<String>,
+  usage: &ParamUsage,
+  explicitPlural: &PluralAnnSite?,
+  localeInputs: &Buf<EntryLocaleInput>,
+  diagnostics: &mut Diagnostics,
+) {
+  val _ = rejectExplicitPlural(
+    explicitPlural,
+    "parameter `\$${subject.name}` in `${subject.ftlKey}` cannot combine `Enum(...)` with `@plural`",
+    localeInputs,
+    diagnostics,
+  )
+  rejectFormatterCalls(subject, "Enum", "NUMBER", usage.numberCallSites, localeInputs, diagnostics)
+  rejectFormatterCalls(
+    subject,
+    "Enum",
+    "DATETIME",
+    usage.datetimeCallSites,
+    localeInputs,
+    diagnostics,
+  )
+  for (i in 0u64 until usage.plainInterpolations.len) {
+    val site = usage.plainInterpolations[i]
+    diagnostics.push(
+      paramTypeError(
+        localeInputs[site.sourceIndex],
+        site.span,
+        "`Enum` parameter `\$${subject.name}` in `${subject.ftlKey}` cannot be interpolated directly as text",
+      ).withHelp(
+        "use a select expression on `\$${subject.name}`, or annotate `# @param ${subject.name}: String` to allow direct text interpolation",
+      ),
+    )
+  }
+  checkEnumSelects(inlinedArena, subject, declared, usage.selectSites, localeInputs, diagnostics)
+}
+
+private fun checkStringParam(
+  inlinedArena: &InlinedArena,
+  subject: &ParamSubject,
+  usage: &ParamUsage,
+  explicitPlural: &PluralAnnSite?,
+  localeInputs: &Buf<EntryLocaleInput>,
+  diagnostics: &mut Diagnostics,
+) {
+  val annotated = "parameter `\$${subject.name}` in `${subject.ftlKey}` is annotated as `String`"
+  val _ = rejectExplicitPlural(
+    explicitPlural,
+    "$annotated and cannot have a `@plural` directive",
+    localeInputs,
+    diagnostics,
+  )
+  for (i in 0u64 until usage.numberCallSites.len) {
+    val site = usage.numberCallSites[i]
+    val locale = localeInputs[site.sourceIndex].canonicalLocale.share()
+    diagnostics.push(
+      paramTypeError(
+        localeInputs[site.sourceIndex],
+        site.span,
+        "$annotated but passed to `NUMBER(...)` in locale `$locale`",
+      ).withHelp("change `# @param ${subject.name}: String` to `Decimal`, `I64`, or `U64`"),
+    )
+  }
+  for (i in 0u64 until usage.datetimeCallSites.len) {
+    val site = usage.datetimeCallSites[i]
+    val locale = localeInputs[site.sourceIndex].canonicalLocale.share()
+    diagnostics.push(
+      paramTypeError(
+        localeInputs[site.sourceIndex],
+        site.span,
+        "$annotated but passed to `DATETIME(...)` in locale `$locale`",
+      ).withHelp("change `# @param ${subject.name}: String` to `DateTime`"),
+    )
+  }
+  for (i in 0u64 until usage.selectSites.len) {
+    val site = usage.selectSites[i]
+    if (
+      classifySelectStructure(inlinedArena, inlinedArena.selects[site.selectIndex]) ==
+        SelectStructure.Plural
+    ) {
+      val locale = localeInputs[site.sourceIndex].canonicalLocale.share()
+      diagnostics.push(
+        paramTypeError(
+          localeInputs[site.sourceIndex],
+          inlinedArena.selects[site.selectIndex].span,
+          "$annotated but used in a plural select expression in locale `$locale`",
+        ).withHelp(
+          "change `# @param ${subject.name}: String` to `I64`, `U64`, or `Decimal` for plural selection",
+        ),
+      )
+    }
+  }
+}
+
+private fun resolveAnnotatedParam(
+  inlinedArena: &InlinedArena,
+  subject: &ParamSubject,
+  usage: &ParamUsage,
+  explicitPlural: &PluralAnnSite?,
+  localeInputs: &Buf<EntryLocaleInput>,
+  enums: &mut Buf<EnumDef>,
+  usedTypeNames: &mut Map<String, U64>,
+  usedTypeOwners: &mut Buf<String>,
+  diagnostics: &mut Diagnostics,
+): ParamResolution {
+  val annotation = cloneParamTypeAnn(usage.parameterAnnotations[0u64].annotation)
+  when (annotation) {
+    ParamTypeAnnotation.DateTime -> {
+      checkDateTimeParam(inlinedArena, subject, usage, explicitPlural, localeInputs, diagnostics)
+      ParamResolution.DateTime
+    }
+    ParamTypeAnnotation.Decimal -> resolveNumericParam(
+      inlinedArena,
+      subject,
+      ParamType.Decimal,
+      usage,
+      explicitPlural,
+      localeInputs,
+      diagnostics,
+    )
+    ParamTypeAnnotation.I64 -> resolveNumericParam(
+      inlinedArena,
+      subject,
+      ParamType.I64,
+      usage,
+      explicitPlural,
+      localeInputs,
+      diagnostics,
+    )
+    ParamTypeAnnotation.U64 -> resolveNumericParam(
+      inlinedArena,
+      subject,
+      ParamType.U64,
+      usage,
+      explicitPlural,
+      localeInputs,
+      diagnostics,
+    )
+    is ParamTypeAnnotation.Enum -> {
+      checkEnumParam(
+        inlinedArena,
+        subject,
+        annotation.variants,
+        usage,
+        explicitPlural,
+        localeInputs,
+        diagnostics,
+      )
+      registerEnumDef(
+        subject,
+        annotation.variants,
+        localeInputs[usage.parameterAnnotations[0u64].sourceIndex],
+        usage.parameterAnnotations[0u64].span,
+        enums,
+        usedTypeNames,
+        usedTypeOwners,
+        diagnostics,
+      )
+    }
+    ParamTypeAnnotation.String -> {
+      checkStringParam(inlinedArena, subject, usage, explicitPlural, localeInputs, diagnostics)
+      ParamResolution.String
+    }
+  }
+}
+
+// ---- Parameters inferred from usage ----
+
+// Parameter passed to `DATETIME(...)`: any numeric or selector usage conflicts.
+private fun inferDateTimeParam(
+  inlinedArena: &InlinedArena,
+  subject: &ParamSubject,
+  usage: &ParamUsage,
+  explicitPlural: &PluralAnnSite?,
+  localeInputs: &Buf<EntryLocaleInput>,
+  diagnostics: &mut Diagnostics,
+): ParamResolution {
+  val hasPlural = rejectExplicitPlural(
+    explicitPlural,
+    "parameter `\$${subject.name}` in `${subject.ftlKey}` is used with `DATETIME(...)` and cannot have a `@plural` directive",
+    localeInputs,
+    diagnostics,
+  )
+  for (i in 0u64 until usage.numberCallSites.len) {
+    val site = usage.numberCallSites[i]
+    val locale = localeInputs[site.sourceIndex].canonicalLocale.share()
+    diagnostics.push(
+      paramTypeError(
+        localeInputs[site.sourceIndex],
+        site.span,
+        "conflicting usage of parameter `\$${subject.name}` in `${subject.ftlKey}`: used with `DATETIME(...)` and `NUMBER(...)` in locale `$locale`",
+      ),
+    )
+  }
+  for (i in 0u64 until usage.selectSites.len) {
+    val site = usage.selectSites[i]
+    val locale = localeInputs[site.sourceIndex].canonicalLocale.share()
+    diagnostics.push(
+      paramTypeError(
+        localeInputs[site.sourceIndex],
+        inlinedArena.selects[site.selectIndex].span,
+        "conflicting usage of parameter `\$${subject.name}` in `${subject.ftlKey}`: used with `DATETIME(...)` and as a select selector in locale `$locale`",
+      ),
+    )
+  }
+  if (hasPlural || usage.numberCallSites.len > 0u64 || usage.selectSites.len > 0u64) {
+    ParamResolution.Poisoned
+  } else {
+    ParamResolution.DateTime
+  }
+}
+
+// What the select expressions on a parameter reveal about its type.
+private data SelectEvidence(
+  val hasNumberSelector: Bool,      // some selector is `NUMBER($parameter, ...)`
+  val hasDecimalKey: Bool,
+  val hasPlainPluralSelect: Bool,   // some plural select uses `$parameter` directly
+  val firstPlural: U64?,            // index into `selectSites`
+  val firstDiscrete: U64?,          // index into `selectSites`
+)
+
+private fun hasDecimalVariantKey(inlinedArena: &InlinedArena, select: &InlinedSelect): Bool {
+  for (i in select.variants.start until select.variants.end) {
+    val key = cloneRawVariantKey(inlinedArena.variants[i].key)
+    when (key) {
+      is RawVariantKey.Number -> {
+        val numberValue = key.value
+        when (numberValue) {
+          is NumberValue.Decimal -> return true
+          is NumberValue.Int -> {}
+        }
+      }
+      is RawVariantKey.Identifier -> {}
+    }
+  }
+  false
+}
+
+private fun gatherSelectEvidence(
+  inlinedArena: &InlinedArena,
+  selectSites: &Buf<SelectSite>,
+): SelectEvidence {
+  var hasNumberSelector = false
+  var hasDecimalKey = false
+  var hasPlainPluralSelect = false
+  var firstPlural: U64? = null
+  var firstDiscrete: U64? = null
+  for (i in 0u64 until selectSites.len) {
+    val selectIndex = selectSites[i].selectIndex
+    val isNumberSelector = inlinedArena.selects[selectIndex].hasNumberOptions
+    if (isNumberSelector) { hasNumberSelector = true }
+    if (hasDecimalVariantKey(inlinedArena, inlinedArena.selects[selectIndex])) {
+      hasDecimalKey = true
+    }
+    val structure = classifySelectStructure(inlinedArena, inlinedArena.selects[selectIndex])
+    when (structure) {
+      SelectStructure.Plural -> {
+        if (!isNumberSelector) { hasPlainPluralSelect = true }
+        if (firstPlural == null) { firstPlural = Some(i) }
+      }
+      SelectStructure.Discrete -> {
+        if (firstDiscrete == null) { firstDiscrete = Some(i) }
+      }
+      SelectStructure.DefaultOnly -> {}
+    }
+  }
+  SelectEvidence(hasNumberSelector, hasDecimalKey, hasPlainPluralSelect, firstPlural, firstDiscrete)
+}
+
+private fun reportNumericDiscreteConflict(
+  inlinedArena: &InlinedArena,
+  subject: &ParamSubject,
+  usage: &ParamUsage,
+  firstPlural: U64?,
+  discreteSite: SelectSite,
+  localeInputs: &Buf<EntryLocaleInput>,
+  diagnostics: &mut Diagnostics,
+) {
+  val numericOrigin = when (firstPlural) {
+    is Some -> {
+      val site = usage.selectSites[firstPlural.value]
+      "as a plural selector in locale `${localeInputs[site.sourceIndex].canonicalLocale}`"
+    }
+    None -> if (usage.numberCallSites.len > 0u64) {
+      val site = usage.numberCallSites[0u64]
+      "with `NUMBER(...)` in locale `${localeInputs[site.sourceIndex].canonicalLocale}`"
+    } else {
+      "as a numeric parameter"
+    }
+  }
+  val locale = localeInputs[discreteSite.sourceIndex].canonicalLocale.share()
+  diagnostics.push(
+    paramTypeError(
+      localeInputs[discreteSite.sourceIndex],
+      inlinedArena.selects[discreteSite.selectIndex].span,
+      "conflicting usage of parameter `\$${subject.name}` in `${subject.ftlKey}`: used $numericOrigin and as a discrete enum selector in locale `$locale`",
+    ),
+  )
+}
+
+// Union of variant keys: default-locale keys in source order, then the others sorted.
+private fun collectEnumKeys(
+  inlinedArena: &InlinedArena,
+  selectSites: &Buf<SelectSite>,
+  localeInputs: &Buf<EntryLocaleInput>,
+): Buf<String> {
+  val defaultTag = localeInputs[0u64].canonicalLocale.share()
+  var orderedKeys = Buf<String>()
+  var seenKeys = Set<String>()
+  var extraKeys = Set<String>()
+
+  for (i in 0u64 until selectSites.len) {
+    val site = selectSites[i]
+    val isDefaultLocale = localeInputs[site.sourceIndex].canonicalLocale == defaultTag
+    val variants = inlinedArena.selects[site.selectIndex].variants
+    for (j in variants.start until variants.end) {
+      val key = cloneRawVariantKey(inlinedArena.variants[j].key)
+      when (key) {
+        is RawVariantKey.Identifier -> {
+          val identifier = key.name.share()
+          if (!seenKeys.contains(identifier)) {
+            if (isDefaultLocale) {
+              val _ = seenKeys.add(identifier.share())
+              orderedKeys.push(identifier)
+            } else {
+              val _ = extraKeys.add(identifier)
+            }
+          }
+        }
+        is RawVariantKey.Number -> {}
+      }
+    }
+  }
+  for (key in extraKeys) {
+    if (!seenKeys.contains(key)) {
+      val _ = seenKeys.add(key.share())
+      orderedKeys.push(key.share())
+    }
+  }
+  orderedKeys
+}
+
+private fun inferEnumParam(
+  inlinedArena: &InlinedArena,
+  subject: &ParamSubject,
+  usage: &ParamUsage,
+  discreteSite: SelectSite,
+  localeInputs: &Buf<EntryLocaleInput>,
+  enums: &mut Buf<EnumDef>,
+  usedTypeNames: &mut Map<String, U64>,
+  usedTypeOwners: &mut Buf<String>,
+  diagnostics: &mut Diagnostics,
+): ParamResolution {
+  for (i in 0u64 until usage.plainInterpolations.len) {
+    val site = usage.plainInterpolations[i]
+    diagnostics.push(
+      paramTypeError(
+        localeInputs[site.sourceIndex],
+        site.span,
+        "parameter `\$${subject.name}` in `${subject.ftlKey}` is used as a discrete enum selector and cannot also be directly interpolated as text",
+      ).withHelp(
+        "add `# @param ${subject.name}: String` if `\$${subject.name}` should be a string matched against literals",
+      ),
+    )
+  }
+  registerEnumDef(
+    subject,
+    collectEnumKeys(inlinedArena, usage.selectSites, localeInputs),
+    localeInputs[discreteSite.sourceIndex],
+    inlinedArena.selects[discreteSite.selectIndex].span,
+    enums,
+    usedTypeNames,
+    usedTypeOwners,
+    diagnostics,
+  )
+}
+
+private fun inferParam(
+  inlinedArena: &InlinedArena,
+  subject: &ParamSubject,
+  usage: &ParamUsage,
+  explicitPlural: &PluralAnnSite?,
+  localeInputs: &Buf<EntryLocaleInput>,
+  enums: &mut Buf<EnumDef>,
+  usedTypeNames: &mut Map<String, U64>,
+  usedTypeOwners: &mut Buf<String>,
+  diagnostics: &mut Diagnostics,
+): ParamResolution {
+  if (usage.datetimeCallSites.len > 0u64) {
+    return inferDateTimeParam(
+      inlinedArena,
+      subject,
+      usage,
+      explicitPlural,
+      localeInputs,
+      diagnostics,
+    )
+  }
+
+  val evidence = gatherSelectEvidence(inlinedArena, usage.selectSites)
+  val hasNumberCall = usage.numberCallSites.len > 0u64 || evidence.hasNumberSelector
+  val hasExplicitPlural = explicitPlural != null
+  val isNumeric = hasNumberCall || evidence.firstPlural != null || hasExplicitPlural
+  val firstDiscrete = evidence.firstDiscrete
+
+  if (isNumeric) {
+    when (firstDiscrete) {
+      is Some -> {
+        if (!hasExplicitPlural) {
+          reportNumericDiscreteConflict(
+            inlinedArena,
+            subject,
+            usage,
+            evidence.firstPlural,
+            usage.selectSites[firstDiscrete.value],
+            localeInputs,
+            diagnostics,
+          )
+          return ParamResolution.Poisoned
+        }
+      }
+      None -> {}
+    }
+    val parameterType = if (
+      evidence.hasDecimalKey || (hasNumberCall && !evidence.hasPlainPluralSelect)
+    ) {
+      ParamType.Decimal
+    } else {
+      ParamType.I64
+    }
+    return resolvePluralParam(
+      inlinedArena,
+      subject,
+      parameterType,
+      usage,
+      explicitPlural,
+      localeInputs,
+      diagnostics,
+    )
+  }
+
+  if (usage.selectSites.len == 0u64) { return ParamResolution.String }
+
+  when (firstDiscrete) {
+    is Some -> {
+      return inferEnumParam(
+        inlinedArena,
+        subject,
+        usage,
+        usage.selectSites[firstDiscrete.value],
+        localeInputs,
+        enums,
+        usedTypeNames,
+        usedTypeOwners,
+        diagnostics,
+      )
+    }
+    None -> {}
+  }
+
+  // Only `*[other]` selects remain: plural if `@plural` says so, else text, else a one-variant enum.
+  if (usage.unscopedPluralAnnotations.len > 0u64) {
+    return resolvePluralParam(
+      inlinedArena,
+      subject,
+      ParamType.I64,
+      usage,
+      explicitPlural,
+      localeInputs,
+      diagnostics,
+    )
+  }
+  if (usage.plainInterpolations.len > 0u64) { return ParamResolution.String }
+
+  val firstSite = usage.selectSites[0u64]
+  var keys = Buf<String>()
+  keys.push("other")
+  registerEnumDef(
+    subject,
+    keys,
+    localeInputs[firstSite.sourceIndex],
+    inlinedArena.selects[firstSite.selectIndex].span,
+    enums,
+    usedTypeNames,
+    usedTypeOwners,
+    diagnostics,
+  )
+}
+
+internal partial fun resolveParameter(
+  inlinedArena: &InlinedArena,
+  ftlKey: &String,
+  messageId: &String,
+  hasAttribute: Bool,
+  attributeId: &String,
+  parameterName: &String,
+  localeInputs: &Buf<EntryLocaleInput>,
+  enums: &mut Buf<EnumDef>,
+  usedTypeNames: &mut Map<String, U64>,
+  usedTypeOwners: &mut Buf<String>,
+  diagnostics: &mut Diagnostics,
+): ParamResolution {
+  val subject = ParamSubject(
+    ftlKey.share(),
+    messageId.share(),
+    hasAttribute,
+    attributeId.share(),
+    parameterName.share(),
+  )
+  val usage = collectParamUsage(inlinedArena, parameterName, localeInputs)
+
+  val annotationConflict =
+    reportAnnotationConflicts(subject, usage.parameterAnnotations, localeInputs, diagnostics)
+  val explicitPlural = unifyPluralKinds(
+    ftlKey,
+    parameterName,
+    localeInputs,
+    usage.explicitPluralAnnotations,
+    diagnostics,
+  )
+  if (annotationConflict) { return ParamResolution.Poisoned }
+
+  if (usage.parameterAnnotations.len > 0u64) {
+    resolveAnnotatedParam(
+      inlinedArena,
+      subject,
+      usage,
+      explicitPlural,
+      localeInputs,
+      enums,
+      usedTypeNames,
+      usedTypeOwners,
+      diagnostics,
+    )
+  } else {
+    inferParam(
+      inlinedArena,
+      subject,
+      usage,
+      explicitPlural,
+      localeInputs,
+      enums,
+      usedTypeNames,
+      usedTypeOwners,
+      diagnostics,
+    )
+  }
+}

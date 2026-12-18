@@ -1,0 +1,275 @@
+package i18n.compiler
+
+import i18n.*
+
+// Compile-time CLDR plural metadata & rule dispatch, reusing `runtime/src/plural.clvr` directly
+// for all plural rule evaluation (single source of truth).
+
+@derive(Eq, Show)
+enum PluralKind: U8 {
+  Cardinal = 0,
+  Ordinal = 1,
+}
+
+private fun asciiLowerStr(text: &String): String {
+  val bytes = text.utf8
+  var output = Bytes.withCapacity(bytes.len)
+  for (i in 0u64 until bytes.len) {
+    val byte = bytes[i]
+    if (byte >= 65u8 && byte <= 90u8) {
+      output.push(byte +% 32u8)
+    } else {
+      output.push(byte)
+    }
+  }
+  String(output)
+}
+
+fun pluralCategoryFromKeyword(keyword: &String): PluralCategory? {
+  if (keyword == "zero") { return PluralCategory.Zero }
+  if (keyword == "one") { return PluralCategory.One }
+  if (keyword == "two") { return PluralCategory.Two }
+  if (keyword == "few") { return PluralCategory.Few }
+  if (keyword == "many") { return PluralCategory.Many }
+  if (keyword == "other") { return PluralCategory.Other }
+  null
+}
+
+fun pluralCategoryKeyword(category: PluralCategory): String = when (category) {
+  PluralCategory.Zero -> "zero"
+  PluralCategory.One -> "one"
+  PluralCategory.Two -> "two"
+  PluralCategory.Few -> "few"
+  PluralCategory.Many -> "many"
+  PluralCategory.Other -> "other"
+}
+
+fun pluralCategoryCleverName(category: PluralCategory): String = when (category) {
+  PluralCategory.Zero -> "PluralCategory.Zero"
+  PluralCategory.One -> "PluralCategory.One"
+  PluralCategory.Two -> "PluralCategory.Two"
+  PluralCategory.Few -> "PluralCategory.Few"
+  PluralCategory.Many -> "PluralCategory.Many"
+  PluralCategory.Other -> "PluralCategory.Other"
+}
+
+fun isPluralKeyword(keyword: &String): Bool = pluralCategoryFromKeyword(keyword) != null
+
+fun cardinalRuleFnName(rule: CardinalRuleId): String = when (rule) {
+  CardinalRuleId.Other -> "cardinalOther"
+  CardinalRuleId.En -> "cardinalEn"
+  CardinalRuleId.OneN -> "cardinalOneN"
+  CardinalRuleId.ZeroOneN -> "cardinalZeroOneN"
+  CardinalRuleId.Hy -> "cardinalHy"
+  CardinalRuleId.Da -> "cardinalDa"
+  CardinalRuleId.Fr -> "cardinalFr"
+  CardinalRuleId.Pt -> "cardinalPt"
+  CardinalRuleId.Es -> "cardinalEs"
+  CardinalRuleId.It -> "cardinalIt"
+  CardinalRuleId.Ru -> "cardinalRu"
+  CardinalRuleId.Be -> "cardinalBe"
+  CardinalRuleId.Pl -> "cardinalPl"
+  CardinalRuleId.Cs -> "cardinalCs"
+  CardinalRuleId.Ar -> "cardinalAr"
+  CardinalRuleId.Sl -> "cardinalSl"
+  CardinalRuleId.Lt -> "cardinalLt"
+  CardinalRuleId.Lv -> "cardinalLv"
+  CardinalRuleId.He -> "cardinalHe"
+  CardinalRuleId.Cy -> "cardinalCy"
+  CardinalRuleId.Ga -> "cardinalGa"
+  CardinalRuleId.Ro -> "cardinalRo"
+  CardinalRuleId.Mk -> "cardinalMk"
+}
+
+fun ordinalRuleFnName(rule: OrdinalRuleId): String = when (rule) {
+  OrdinalRuleId.Other -> "ordinalOther"
+  OrdinalRuleId.En -> "ordinalEn"
+  OrdinalRuleId.Fr -> "ordinalFr"
+  OrdinalRuleId.Cy -> "ordinalCy"
+  OrdinalRuleId.Hu -> "ordinalHu"
+  OrdinalRuleId.It -> "ordinalIt"
+  OrdinalRuleId.Scn -> "ordinalScn"
+  OrdinalRuleId.Sv -> "ordinalSv"
+  OrdinalRuleId.Uk -> "ordinalUk"
+  OrdinalRuleId.Az -> "ordinalAz"
+  OrdinalRuleId.Ka -> "ordinalKa"
+  OrdinalRuleId.Sq -> "ordinalSq"
+  OrdinalRuleId.Ca -> "ordinalCa"
+}
+
+fun cardinalRuleFn(language: &String): String =
+  cardinalRuleFnName(resolveCardinalRule(asciiLowerStr(language)))
+
+fun ordinalRuleFn(language: &String): String =
+  ordinalRuleFnName(resolveOrdinalRule(asciiLowerStr(language)))
+
+fun pluralRuleFn(language: &String, kind: PluralKind): String = when (kind) {
+  PluralKind.Cardinal -> cardinalRuleFn(language)
+  PluralKind.Ordinal -> ordinalRuleFn(language)
+}
+
+fun validCardinalCategories(language: &String): Buf<PluralCategory> {
+  val rule = resolveCardinalRule(asciiLowerStr(language))
+  var output = Buf<PluralCategory>()
+  when (rule) {
+    CardinalRuleId.En,
+    CardinalRuleId.OneN,
+    CardinalRuleId.ZeroOneN,
+    CardinalRuleId.Da,
+    CardinalRuleId.Hy,
+    CardinalRuleId.Mk -> {
+      output.push(PluralCategory.One)
+      output.push(PluralCategory.Other)
+    }
+    CardinalRuleId.It, CardinalRuleId.Fr, CardinalRuleId.Pt, CardinalRuleId.Es -> {
+      output.push(PluralCategory.One)
+      output.push(PluralCategory.Many)
+      output.push(PluralCategory.Other)
+    }
+    CardinalRuleId.Ru,
+    CardinalRuleId.Be,
+    CardinalRuleId.Pl,
+    CardinalRuleId.Cs,
+    CardinalRuleId.Lt -> {
+      output.push(PluralCategory.One)
+      output.push(PluralCategory.Few)
+      output.push(PluralCategory.Many)
+      output.push(PluralCategory.Other)
+    }
+    CardinalRuleId.Ar, CardinalRuleId.Cy -> {
+      output.push(PluralCategory.Zero)
+      output.push(PluralCategory.One)
+      output.push(PluralCategory.Two)
+      output.push(PluralCategory.Few)
+      output.push(PluralCategory.Many)
+      output.push(PluralCategory.Other)
+    }
+    CardinalRuleId.Sl -> {
+      output.push(PluralCategory.One)
+      output.push(PluralCategory.Two)
+      output.push(PluralCategory.Few)
+      output.push(PluralCategory.Other)
+    }
+    CardinalRuleId.Lv -> {
+      output.push(PluralCategory.Zero)
+      output.push(PluralCategory.One)
+      output.push(PluralCategory.Other)
+    }
+    CardinalRuleId.He -> {
+      output.push(PluralCategory.One)
+      output.push(PluralCategory.Two)
+      output.push(PluralCategory.Other)
+    }
+    CardinalRuleId.Ga -> {
+      output.push(PluralCategory.One)
+      output.push(PluralCategory.Two)
+      output.push(PluralCategory.Few)
+      output.push(PluralCategory.Many)
+      output.push(PluralCategory.Other)
+    }
+    CardinalRuleId.Ro -> {
+      output.push(PluralCategory.One)
+      output.push(PluralCategory.Few)
+      output.push(PluralCategory.Other)
+    }
+    CardinalRuleId.Other -> {
+      output.push(PluralCategory.Other)
+    }
+  }
+  output
+}
+
+fun validOrdinalCategories(language: &String): Buf<PluralCategory> {
+  val rule = resolveOrdinalRule(asciiLowerStr(language))
+  var output = Buf<PluralCategory>()
+  when (rule) {
+    OrdinalRuleId.En, OrdinalRuleId.Ca -> {
+      output.push(PluralCategory.One)
+      output.push(PluralCategory.Two)
+      output.push(PluralCategory.Few)
+      output.push(PluralCategory.Other)
+    }
+    OrdinalRuleId.Fr, OrdinalRuleId.Hu, OrdinalRuleId.Sv -> {
+      output.push(PluralCategory.One)
+      output.push(PluralCategory.Other)
+    }
+    OrdinalRuleId.Cy -> {
+      output.push(PluralCategory.Zero)
+      output.push(PluralCategory.One)
+      output.push(PluralCategory.Two)
+      output.push(PluralCategory.Few)
+      output.push(PluralCategory.Many)
+      output.push(PluralCategory.Other)
+    }
+    OrdinalRuleId.It, OrdinalRuleId.Scn -> {
+      output.push(PluralCategory.Many)
+      output.push(PluralCategory.Other)
+    }
+    OrdinalRuleId.Uk -> {
+      output.push(PluralCategory.Few)
+      output.push(PluralCategory.Other)
+    }
+    OrdinalRuleId.Az -> {
+      output.push(PluralCategory.One)
+      output.push(PluralCategory.Few)
+      output.push(PluralCategory.Many)
+      output.push(PluralCategory.Other)
+    }
+    OrdinalRuleId.Ka, OrdinalRuleId.Sq -> {
+      output.push(PluralCategory.One)
+      output.push(PluralCategory.Many)
+      output.push(PluralCategory.Other)
+    }
+    OrdinalRuleId.Other -> {
+      output.push(PluralCategory.Other)
+    }
+  }
+  output
+}
+
+fun containsPluralCategory(categories: &Buf<PluralCategory>, target: PluralCategory): Bool {
+  for (i in 0u64 until categories.len) {
+    if (categories[i] == target) { return true }
+  }
+  false
+}
+
+fun isPluralRuleFn(identifier: &String): Bool {
+  if (identifier.startsWith("cardinal")) {
+    for (rawDiscriminant in 0u64 until 256u64) {
+      val ruleOption = CardinalRuleId.fromDiscriminant(rawDiscriminant.truncU8())
+      when (ruleOption) {
+        is Some -> {
+          if (cardinalRuleFnName(ruleOption.value) == identifier) { return true }
+        }
+        None -> {}
+      }
+    }
+    return false
+  }
+  if (identifier.startsWith("ordinal")) {
+    for (rawDiscriminant in 0u64 until 256u64) {
+      val ruleOption = OrdinalRuleId.fromDiscriminant(rawDiscriminant.truncU8())
+      when (ruleOption) {
+        is Some -> {
+          if (ordinalRuleFnName(ruleOption.value) == identifier) { return true }
+        }
+        None -> {}
+      }
+    }
+    return false
+  }
+  false
+}
+
+fun evalPluralOperands(
+  language: &String,
+  kind: PluralKind,
+  operands: &PluralOperands,
+): PluralCategory {
+  val lowerLanguage = asciiLowerStr(language)
+  when (kind) {
+    PluralKind.Cardinal -> selectCardinal(lowerLanguage, operands)
+    PluralKind.Ordinal -> selectOrdinal(lowerLanguage, operands)
+  }
+}

@@ -1,0 +1,25 @@
+# Lockfiles (Cargo.lock and clever.lock) are intentionally tracked.
+
+# Rust build artifacts
+/target
+
+# CleverLang build, cache, proof, and temporary artifacts
+out/
+build/
+.clever-build/
+.clever/
+*.proofs.json
+*.receipt.json
+*.o
+*.a
+*.so
+*.dylib
+*.wasm
+*.mjs
+*.c
+
+# Editor and OS files
+.DS_Store
+*.swp
+*.swo
+*~

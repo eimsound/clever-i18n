@@ -1,0 +1,9 @@
+[package]
+name = "l3_formatting"
+
+[deps]
+i18n = { path = "../../runtime" }
+
+[[test]]
+name = "l3_e2e"
+entry = "tests/l3_e2e_test.clvr"

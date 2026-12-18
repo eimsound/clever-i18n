@@ -1,0 +1,1078 @@
+package i18n.compiler
+
+import i18n.*
+
+// Exported C ABI entrypoints for the thin Rust host (`crates/clever-i18n-core` & `clever-i18n-cli`).
+// All functions follow `(inp: &Bytes): Bytes` under `--trap=return`; the host owns the result
+// block and releases it with `clv_drop`.
+
+// The default 64 MiB traps `out of memory` at about 1 MiB of `.ftl` input. Blocks are
+// allocated on demand, so a high limit only bounds runaway growth.
+@limits(heap = 4096 MiB)
+
+// ---- Wire encoding helpers for IR & Validated outputs ----
+
+private fun wireWriteSpan(output: &mut Buf<U8>, span: SourceSpan) {
+  wireWriteU64(output, span.start.toU64())
+  wireWriteU64(output, span.end.toU64())
+  wireWriteU64(output, span.line.toU64())
+  wireWriteU64(output, span.column.toU64())
+}
+
+private fun wireWriteNumberValue(output: &mut Buf<U8>, numberValue: NumberValue) {
+  when (numberValue) {
+    is NumberValue.Int -> {
+      wireWriteU8(output, 0u8)
+      wireWriteI64(output, numberValue.value)
+    }
+    is NumberValue.Decimal -> {
+      wireWriteU8(output, 1u8)
+      wireWriteBool(output, numberValue.negative)
+      wireWriteU64(output, numberValue.integerPart)
+      wireWriteU64(output, numberValue.fractionalDigits)
+      wireWriteU8(output, numberValue.scale)
+    }
+  }
+}
+
+private fun wireWriteRawLiteral(output: &mut Buf<U8>, literal: &RawLiteral) {
+  when (literal) {
+    is RawLiteral.Str -> {
+      wireWriteU8(output, 0u8)
+      wireWriteString(output, literal.value)
+      wireWriteSpan(output, literal.span)
+    }
+    is RawLiteral.Num -> {
+      wireWriteU8(output, 1u8)
+      wireWriteString(output, literal.raw)
+      wireWriteNumberValue(output, literal.value)
+      wireWriteSpan(output, literal.span)
+    }
+  }
+}
+
+private fun wireWriteRawNamedArgs(output: &mut Buf<U8>, arguments: &Buf<RawNamedArg>) {
+  wireWriteU32(output, arguments.len.checkedU32())
+  for (i in 0u64 until arguments.len) {
+    wireWriteString(output, arguments[i].name)
+    wireWriteRawLiteral(output, arguments[i].value)
+    wireWriteSpan(output, arguments[i].span)
+  }
+}
+
+private fun wireWriteRawFuncArg(output: &mut Buf<U8>, argument: &RawFunctionArg) {
+  when (argument) {
+    is RawFunctionArg.VarRef -> {
+      wireWriteU8(output, 0u8)
+      wireWriteString(output, argument.name)
+      wireWriteSpan(output, argument.span)
+    }
+    is RawFunctionArg.NumberLiteral -> {
+      wireWriteU8(output, 1u8)
+      wireWriteString(output, argument.raw)
+      wireWriteNumberValue(output, argument.value)
+      wireWriteSpan(output, argument.span)
+    }
+  }
+}
+
+private fun wireWriteRawVariantKey(output: &mut Buf<U8>, key: &RawVariantKey) {
+  when (key) {
+    is RawVariantKey.Identifier -> {
+      wireWriteU8(output, 0u8)
+      wireWriteString(output, key.name)
+    }
+    is RawVariantKey.Number -> {
+      wireWriteU8(output, 1u8)
+      wireWriteString(output, key.raw)
+      wireWriteNumberValue(output, key.value)
+    }
+  }
+}
+
+private fun wireWriteRawSelectSelector(output: &mut Buf<U8>, selector: &RawSelectSelector) {
+  when (selector) {
+    is RawSelectSelector.VarRef -> {
+      wireWriteU8(output, 0u8)
+      wireWriteString(output, selector.name)
+      wireWriteSpan(output, selector.span)
+    }
+    is RawSelectSelector.StringLiteral -> {
+      wireWriteU8(output, 1u8)
+      wireWriteString(output, selector.value)
+      wireWriteSpan(output, selector.span)
+    }
+    is RawSelectSelector.NumberLiteral -> {
+      wireWriteU8(output, 2u8)
+      wireWriteString(output, selector.raw)
+      wireWriteNumberValue(output, selector.value)
+      wireWriteSpan(output, selector.span)
+    }
+    is RawSelectSelector.TermAttr -> {
+      wireWriteU8(output, 3u8)
+      wireWriteString(output, selector.name)
+      wireWriteString(output, selector.attribute)
+      wireWriteRawNamedArgs(output, selector.arguments)
+      wireWriteSpan(output, selector.span)
+    }
+    is RawSelectSelector.NumberCall -> {
+      wireWriteU8(output, 4u8)
+      wireWriteRawFuncArg(output, selector.argument)
+      wireWriteRawNamedArgs(output, selector.options)
+      wireWriteSpan(output, selector.span)
+    }
+  }
+}
+
+private partial fun wireWriteRawExpr(output: &mut Buf<U8>, raw: &RawArena, expression: &RawExpr) {
+  when (expression) {
+    is RawExpr.StringLiteral -> {
+      wireWriteU8(output, 0u8)
+      wireWriteString(output, expression.value)
+      wireWriteSpan(output, expression.span)
+    }
+    is RawExpr.NumberLiteral -> {
+      wireWriteU8(output, 1u8)
+      wireWriteString(output, expression.raw)
+      wireWriteNumberValue(output, expression.value)
+      wireWriteSpan(output, expression.span)
+    }
+    is RawExpr.VarRef -> {
+      wireWriteU8(output, 2u8)
+      wireWriteString(output, expression.name)
+      wireWriteSpan(output, expression.span)
+    }
+    is RawExpr.TermRef -> {
+      wireWriteU8(output, 3u8)
+      wireWriteString(output, expression.name)
+      wireWriteBool(output, expression.hasAttribute)
+      if (expression.hasAttribute) { wireWriteString(output, expression.attribute) }
+      wireWriteRawNamedArgs(output, expression.arguments)
+      wireWriteSpan(output, expression.span)
+    }
+    is RawExpr.MessageRef -> {
+      wireWriteU8(output, 4u8)
+      wireWriteString(output, expression.name)
+      wireWriteBool(output, expression.hasAttribute)
+      if (expression.hasAttribute) { wireWriteString(output, expression.attribute) }
+      wireWriteSpan(output, expression.span)
+    }
+    is RawExpr.FunctionCall -> {
+      wireWriteU8(output, 5u8)
+      wireWriteU8(output, builtinFuncTag(expression.function))
+      wireWriteRawFuncArg(output, expression.argument)
+      wireWriteRawNamedArgs(output, expression.options)
+      wireWriteSpan(output, expression.span)
+    }
+    is RawExpr.Select -> {
+      wireWriteU8(output, 6u8)
+      wireWriteRawSelectSelector(output, raw.selectors[expression.selectorIndex])
+      wireWriteU32(output, expression.variants.len.checkedU32())
+      for (i in 0u64 until expression.variants.len) {
+        wireWriteRawVariantKey(output, expression.variants[i].key)
+        wireWriteRawPattern(output, raw, expression.variants[i].patternIndex)
+        wireWriteBool(output, expression.variants[i].isDefault)
+        wireWriteSpan(output, expression.variants[i].span)
+      }
+      wireWriteSpan(output, expression.span)
+    }
+  }
+}
+
+private partial fun wireWriteRawPattern(output: &mut Buf<U8>, raw: &RawArena, patternIndex: U64) {
+  val elements = raw.patterns[patternIndex].elements.share()
+  wireWriteU32(output, elements.len.checkedU32())
+  for (i in 0u64 until elements.len) {
+    if (elements[i].isText) {
+      wireWriteU8(output, 0u8)
+      wireWriteString(output, elements[i].text)
+      wireWriteSpan(output, elements[i].span)
+    } else {
+      wireWriteU8(output, 1u8)
+      wireWriteRawExpr(output, raw, raw.expressions[elements[i].expressionIndex])
+      wireWriteSpan(output, elements[i].span)
+    }
+  }
+  wireWriteSpan(output, raw.patterns[patternIndex].span)
+}
+
+private fun builtinFuncTag(function: BuiltinFunction): U8 = when (function) {
+  BuiltinFunction.Number -> 0u8
+  BuiltinFunction.DateTime -> 1u8
+}
+
+private fun pluralKindTag(kind: PluralKind): U8 = when (kind) {
+  PluralKind.Cardinal -> 0u8
+  PluralKind.Ordinal -> 1u8
+}
+
+private fun pluralCategoryTag(category: PluralCategory): U8 = when (category) {
+  PluralCategory.Zero -> 0u8
+  PluralCategory.One -> 1u8
+  PluralCategory.Two -> 2u8
+  PluralCategory.Few -> 3u8
+  PluralCategory.Many -> 4u8
+  PluralCategory.Other -> 5u8
+}
+
+private fun textDirectionTag(direction: TextDirection): U8 = when (direction) {
+  TextDirection.Ltr -> 0u8
+  TextDirection.Rtl -> 1u8
+}
+
+private fun numberStyleTag(style: NumberStyle): U8 = when (style) {
+  NumberStyle.Decimal -> 0u8
+  NumberStyle.Currency -> 1u8
+  NumberStyle.Percent -> 2u8
+}
+
+private fun currencyDisplayTag(display: CurrencyDisplay): U8 = when (display) {
+  CurrencyDisplay.Symbol -> 0u8
+  CurrencyDisplay.Code -> 1u8
+  CurrencyDisplay.Name -> 2u8
+}
+
+private fun dateTimeStyleTag(style: DateTimeStyle): U8 = when (style) {
+  DateTimeStyle.None -> 0u8
+  DateTimeStyle.Full -> 1u8
+  DateTimeStyle.Long -> 2u8
+  DateTimeStyle.Medium -> 3u8
+  DateTimeStyle.Short -> 4u8
+}
+
+private fun textWidthTag(width: TextWidth): U8 = when (width) {
+  TextWidth.None -> 0u8
+  TextWidth.Narrow -> 1u8
+  TextWidth.Short -> 2u8
+  TextWidth.Long -> 3u8
+}
+
+private fun numericStyleTag(style: NumericStyle): U8 = when (style) {
+  NumericStyle.None -> 0u8
+  NumericStyle.Numeric -> 1u8
+  NumericStyle.TwoDigit -> 2u8
+}
+
+private fun monthStyleTag(style: MonthStyle): U8 = when (style) {
+  MonthStyle.None -> 0u8
+  MonthStyle.Numeric -> 1u8
+  MonthStyle.TwoDigit -> 2u8
+  MonthStyle.Narrow -> 3u8
+  MonthStyle.Short -> 4u8
+  MonthStyle.Long -> 5u8
+}
+
+private fun wireWriteValidatedNumArg(output: &mut Buf<U8>, argument: &ValidatedNumberArg) {
+  when (argument) {
+    is ValidatedNumberArg.Param -> {
+      wireWriteU8(output, 0u8)
+      wireWriteString(output, argument.name)
+    }
+    is ValidatedNumberArg.Literal -> {
+      wireWriteU8(output, 1u8)
+      wireWriteNumberValue(output, argument.value)
+    }
+  }
+}
+
+private fun wireWriteParamTypeAnn(output: &mut Buf<U8>, parameterType: &ParamTypeAnnotation) {
+  when (parameterType) {
+    ParamTypeAnnotation.String -> wireWriteU8(output, 0u8)
+    ParamTypeAnnotation.I64 -> wireWriteU8(output, 1u8)
+    ParamTypeAnnotation.U64 -> wireWriteU8(output, 2u8)
+    ParamTypeAnnotation.Decimal -> wireWriteU8(output, 3u8)
+    ParamTypeAnnotation.DateTime -> wireWriteU8(output, 4u8)
+    is ParamTypeAnnotation.Enum -> {
+      wireWriteU8(output, 5u8)
+      wireWriteStringList(output, parameterType.variants)
+    }
+  }
+}
+
+private fun wireWriteMessageAnns(output: &mut Buf<U8>, annotations: &MessageAnnotations) {
+  wireWriteU32(output, annotations.parameters.len.checkedU32())
+  for (i in 0u64 until annotations.parameters.len) {
+    wireWriteString(output, annotations.parameters[i].name)
+    wireWriteParamTypeAnn(output, annotations.parameters[i].parameterType)
+    wireWriteSpan(output, annotations.parameters[i].span)
+  }
+  wireWriteU32(output, annotations.pluralKinds.len.checkedU32())
+  for (i in 0u64 until annotations.pluralKinds.len) {
+    wireWriteString(output, annotations.pluralKinds[i].name)
+    wireWriteU8(output, pluralKindTag(annotations.pluralKinds[i].kind))
+    wireWriteSpan(output, annotations.pluralKinds[i].span)
+  }
+  wireWriteBool(output, annotations.hasDefaultPlural)
+  if (annotations.hasDefaultPlural) {
+    wireWriteU8(output, pluralKindTag(annotations.defaultPluralKind))
+    wireWriteSpan(output, annotations.defaultPluralSpan)
+  }
+}
+
+private partial fun wireWriteRawResource(
+  output: &mut Buf<U8>,
+  raw: &RawArena,
+  resource: &RawResource,
+) {
+  wireWriteBool(output, resource.hasFile)
+  if (resource.hasFile) { wireWriteString(output, resource.file) }
+  wireWriteU32(output, resource.messages.len.checkedU32())
+  for (i in 0u64 until resource.messages.len) {
+    wireWriteString(output, resource.messages[i].id)
+    wireWriteSpan(output, resource.messages[i].span)
+    wireWriteBool(output, resource.messages[i].hasValue)
+    if (resource.messages[i].hasValue) {
+      wireWriteRawPattern(output, raw, resource.messages[i].valuePatternIndex)
+    }
+    val attributes = resource.messages[i].attributes.share()
+    wireWriteU32(output, attributes.len.checkedU32())
+    for (j in 0u64 until attributes.len) {
+      wireWriteString(output, attributes[j].id)
+      wireWriteSpan(output, attributes[j].span)
+      wireWriteRawPattern(output, raw, attributes[j].patternIndex)
+    }
+    wireWriteMessageAnns(output, resource.messages[i].annotations)
+  }
+  wireWriteU32(output, resource.terms.len.checkedU32())
+  for (i in 0u64 until resource.terms.len) {
+    wireWriteString(output, resource.terms[i].id)
+    wireWriteSpan(output, resource.terms[i].span)
+    wireWriteRawPattern(output, raw, resource.terms[i].valuePatternIndex)
+    val attributes = resource.terms[i].attributes.share()
+    wireWriteU32(output, attributes.len.checkedU32())
+    for (j in 0u64 until attributes.len) {
+      wireWriteString(output, attributes[j].id)
+      wireWriteSpan(output, attributes[j].span)
+      wireWriteRawPattern(output, raw, attributes[j].patternIndex)
+    }
+  }
+}
+
+private fun wireWriteParamType(output: &mut Buf<U8>, parameterType: ParamType) {
+  when (parameterType) {
+    ParamType.String -> wireWriteU8(output, 0u8)
+    ParamType.I64 -> wireWriteU8(output, 1u8)
+    ParamType.U64 -> wireWriteU8(output, 2u8)
+    ParamType.Decimal -> wireWriteU8(output, 3u8)
+    ParamType.DateTime -> wireWriteU8(output, 4u8)
+    is ParamType.Enum -> {
+      wireWriteU8(output, 5u8)
+      wireWriteU64(output, parameterType.enumId)
+    }
+  }
+}
+
+private fun wireWriteNumberOpts(output: &mut Buf<U8>, options: &NumberFormatOptions) {
+  wireWriteU8(output, numberStyleTag(options.style))
+  wireWriteBool(output, options.useGrouping)
+  wireWriteU8(output, options.minimumIntegerDigits)
+  wireWriteU8(output, options.minimumFractionDigits)
+  wireWriteBool(output, options.hasMaximumFractionDigits)
+  if (options.hasMaximumFractionDigits) { wireWriteU8(output, options.maximumFractionDigits) }
+  wireWriteBool(output, options.currency.len > 0u64)
+  if (options.currency.len > 0u64) { wireWriteString(output, options.currency) }
+  wireWriteU8(output, currencyDisplayTag(options.currencyDisplay))
+}
+
+private fun wireWriteDateTimeOpts(output: &mut Buf<U8>, options: &DateTimeFormatOptions) {
+  wireWriteU8(output, dateTimeStyleTag(options.dateStyle))
+  wireWriteU8(output, dateTimeStyleTag(options.timeStyle))
+  wireWriteBool(output, options.hasHour12)
+  if (options.hasHour12) { wireWriteBool(output, options.hour12) }
+  wireWriteU8(output, textWidthTag(options.weekday))
+  wireWriteU8(output, textWidthTag(options.era))
+  wireWriteU8(output, numericStyleTag(options.year))
+  wireWriteU8(output, monthStyleTag(options.month))
+  wireWriteU8(output, numericStyleTag(options.day))
+  wireWriteU8(output, numericStyleTag(options.hour))
+  wireWriteU8(output, numericStyleTag(options.minute))
+  wireWriteU8(output, numericStyleTag(options.second))
+  wireWriteU8(output, textWidthTag(options.timeZoneName))
+}
+
+private fun wireWriteExactPlural(output: &mut Buf<U8>, number: ExactPluralNumber) {
+  when (number) {
+    is ExactPluralNumber.I64 -> {
+      wireWriteU8(output, 0u8)
+      wireWriteI64(output, number.value)
+    }
+    is ExactPluralNumber.U64 -> {
+      wireWriteU8(output, 1u8)
+      wireWriteU64(output, number.value)
+    }
+    is ExactPluralNumber.Decimal -> {
+      wireWriteU8(output, 2u8)
+      wireWriteBool(output, number.negative)
+      wireWriteU64(output, number.integerPart)
+      wireWriteU64(output, number.fractionalDigits)
+      wireWriteU8(output, number.scale)
+    }
+  }
+}
+
+private partial fun wireWriteValidatedSelect(
+  output: &mut Buf<U8>,
+  validatedArena: &ValidatedArena,
+  select: &ValidatedSelect,
+) {
+  when (select) {
+    is ValidatedSelect.Plural -> {
+      wireWriteU8(output, 0u8)
+      wireWriteU64(output, select.select.parameterIndex)
+      wireWriteString(output, select.select.parameterName)
+      wireWriteString(output, select.select.parameterCleverName)
+      wireWriteParamType(output, select.select.parameterType)
+      wireWriteU8(output, pluralKindTag(select.select.kind))
+      wireWriteString(output, select.select.ruleFunction)
+      wireWriteBool(output, select.select.hasNumberOptions)
+      if (select.select.hasNumberOptions) { wireWriteNumberOpts(
+        output,
+        select.select.numberOptions
+      ) }
+      wireWriteU32(output, select.select.exactBranches.len.checkedU32())
+      for (i in 0u64 until select.select.exactBranches.len) {
+        wireWriteExactPlural(output, select.select.exactBranches[i].key)
+        wireWriteValidatedPattern(
+          output,
+          validatedArena,
+          select.select.exactBranches[i].patternIndex
+        )
+      }
+      wireWriteU32(output, select.select.categoryBranches.len.checkedU32())
+      for (i in 0u64 until select.select.categoryBranches.len) {
+        wireWriteU8(output, pluralCategoryTag(select.select.categoryBranches[i].category))
+        wireWriteValidatedPattern(
+          output,
+          validatedArena,
+          select.select.categoryBranches[i].patternIndex,
+        )
+      }
+      wireWriteValidatedPattern(output, validatedArena, select.select.defaultPatternIndex)
+    }
+    is ValidatedSelect.Enum -> {
+      wireWriteU8(output, 1u8)
+      wireWriteU64(output, select.select.parameterIndex)
+      wireWriteString(output, select.select.parameterName)
+      wireWriteString(output, select.select.parameterCleverName)
+      wireWriteU64(output, select.select.enumId)
+      wireWriteU32(output, select.select.branches.len.checkedU32())
+      for (i in 0u64 until select.select.branches.len) {
+        wireWriteU64(output, select.select.branches[i].variantIndex)
+        wireWriteString(output, select.select.branches[i].ftlKey)
+        wireWriteString(output, select.select.branches[i].cleverVariantName)
+        wireWriteValidatedPattern(output, validatedArena, select.select.branches[i].patternIndex)
+      }
+      wireWriteU64(output, select.select.defaultVariantIndex)
+      wireWriteValidatedPattern(output, validatedArena, select.select.defaultPatternIndex)
+    }
+    is ValidatedSelect.EnumTag -> {
+      wireWriteU8(output, 3u8)
+      wireWriteU64(output, select.select.parameterIndex)
+      wireWriteString(output, select.select.parameterName)
+      wireWriteString(output, select.select.parameterCleverName)
+      wireWriteU32(output, select.select.branches.len.checkedU32())
+      for (i in 0u64 until select.select.branches.len) {
+        wireWriteU16(output, select.select.branches[i].tag)
+        wireWriteValidatedPattern(output, validatedArena, select.select.branches[i].patternIndex)
+      }
+      wireWriteValidatedPattern(output, validatedArena, select.select.defaultPatternIndex)
+    }
+    is ValidatedSelect.StringMatch -> {
+      wireWriteU8(output, 2u8)
+      wireWriteU64(output, select.select.parameterIndex)
+      wireWriteString(output, select.select.parameterName)
+      wireWriteString(output, select.select.parameterCleverName)
+      wireWriteU32(output, select.select.branches.len.checkedU32())
+      for (i in 0u64 until select.select.branches.len) {
+        wireWriteString(output, select.select.branches[i].key)
+        wireWriteValidatedPattern(output, validatedArena, select.select.branches[i].patternIndex)
+      }
+      wireWriteValidatedPattern(output, validatedArena, select.select.defaultPatternIndex)
+    }
+  }
+}
+
+private partial fun wireWriteValidatedElem(
+  output: &mut Buf<U8>,
+  validatedArena: &ValidatedArena,
+  element: &ValidatedElement,
+) {
+  when (element) {
+    is ValidatedElement.Text -> {
+      wireWriteU8(output, 0u8)
+      wireWriteString(output, element.text)
+    }
+    is ValidatedElement.VarRef -> {
+      wireWriteU8(output, 1u8)
+      wireWriteU64(output, element.parameterIndex)
+      wireWriteString(output, element.name)
+      wireWriteString(output, element.cleverName)
+      wireWriteParamType(output, element.parameterType)
+    }
+    is ValidatedElement.Select -> {
+      wireWriteU8(output, 2u8)
+      wireWriteValidatedSelect(output, validatedArena, validatedArena.selects[element.selectIndex])
+    }
+    is ValidatedElement.FormatNumber -> {
+      wireWriteU8(output, 3u8)
+      wireWriteValidatedNumArg(output, validatedArena.numberFormats[element.formatIndex].argument)
+      wireWriteNumberOpts(output, validatedArena.numberFormats[element.formatIndex].options)
+    }
+    is ValidatedElement.FormatDateTime -> {
+      wireWriteU8(output, 4u8)
+      wireWriteString(output, validatedArena.dateTimeFormats[element.formatIndex].parameter)
+      wireWriteDateTimeOpts(output, validatedArena.dateTimeFormats[element.formatIndex].options)
+    }
+    is ValidatedElement.MessageCall -> {
+      wireWriteU8(output, 5u8)
+      wireWriteString(output, validatedArena.messageCalls[element.callIndex].targetKey)
+      wireWriteString(output, validatedArena.messageCalls[element.callIndex].helperName)
+      wireWriteBool(output, validatedArena.messageCalls[element.callIndex].isolate)
+    }
+  }
+}
+
+private partial fun wireWriteValidatedPattern(
+  output: &mut Buf<U8>,
+  validatedArena: &ValidatedArena,
+  patternIndex: U64,
+) {
+  if (validatedArena.patterns[patternIndex].isStatic) {
+    wireWriteU8(output, 0u8)
+    wireWriteString(output, validatedArena.patterns[patternIndex].staticText)
+  } else {
+    wireWriteU8(output, 1u8)
+    val elements = validatedArena.patterns[patternIndex].elements.share()
+    wireWriteU32(output, elements.len.checkedU32())
+    for (i in 0u64 until elements.len) {
+      wireWriteValidatedElem(output, validatedArena, elements[i])
+    }
+  }
+}
+
+private fun readProjectConfig(reader: &mut WireReader, buffer: &Bytes): ProjectConfig {
+  val useIsolating = reader.readBool(buffer)
+  val policyTag = reader.readU8(buffer)
+  val policy = if (policyTag == 0u8) {
+    MissingKeyPolicy.Error
+  } else if (policyTag == 1u8) {
+    MissingKeyPolicy.Fallback
+  } else {
+    reader.fail()
+    MissingKeyPolicy.Fallback
+  }
+  val hasPackage = reader.readBool(buffer)
+  val packageName = if (hasPackage) { reader.readString(buffer) } else { "" }
+  val localeEnum = reader.readString(buffer)
+  val hasConfigurationPath = reader.readBool(buffer)
+  val configurationPath = if (hasConfigurationPath) { reader.readString(buffer) } else { "" }
+  ProjectConfig(
+    useIsolating,
+    policy,
+    hasPackage,
+    packageName,
+    localeEnum,
+    hasConfigurationPath,
+    configurationPath,
+  )
+}
+
+// Decodes a pre-validated `LocaleGraph` produced earlier by `i18nBuildLocaleGraph`, verifying
+// structural and semantic wire invariants so `i18nCompileProject` never rebuilds the locale graph
+// a second time and rejects corrupted payloads fail-fast.
+internal fun readValidatedLocaleGraph(reader: &mut WireReader, buffer: &Bytes): LocaleGraph {
+  val defaultIndex = reader.readU64(buffer)
+  val localeCount = reader.readU32(buffer).toU64()
+  var locales = Buf<Locale>()
+  var canonicalTags = Buf<String>()
+  var tagToIndex = strIndexNew()
+  var fallbackChains = Buf<Buf<U64>>()
+  if (!reader.isValid || localeCount == 0u64 || defaultIndex >= localeCount) {
+    reader.fail()
+    return LocaleGraph(0u64, locales, canonicalTags, tagToIndex, fallbackChains)
+  }
+
+  var localeIndex = 0u64
+  while (localeIndex < localeCount && reader.isValid) decreases (localeCount - localeIndex) {
+    val tag = reader.readString(buffer)
+    val language = reader.readString(buffer)
+    val script = reader.readString(buffer)
+    val region = reader.readString(buffer)
+    val variant = reader.readString(buffer)
+    if (reader.isValid) {
+      if (tag.utf8.len == 0u64 || strIndexContains(tagToIndex, tag)) {
+        reader.fail()
+        break
+      }
+      val parsed = parseLocale(tag)
+      when (parsed) {
+        is Err -> {
+          reader.fail()
+          break
+        }
+        is Ok -> {
+          if (
+            parsed.value.toTag() != tag ||
+              parsed.value.language != language ||
+              parsed.value.script != script ||
+              parsed.value.region != region ||
+              parsed.value.variant != variant
+          ) {
+            reader.fail()
+            break
+          }
+        }
+      }
+      strIndexInsert(tagToIndex, tag.share(), localeIndex)
+      canonicalTags.push(tag)
+      locales.push(Locale(language, script, region, variant))
+    }
+    localeIndex = localeIndex + 1u64
+  }
+
+  val chainCount = reader.readU32(buffer).toU64()
+  if (!reader.isValid || chainCount != localeCount) {
+    reader.fail()
+    return LocaleGraph(0u64, locales, canonicalTags, tagToIndex, fallbackChains)
+  }
+  var chainIndex = 0u64
+  while (chainIndex < chainCount && reader.isValid) decreases (chainCount - chainIndex) {
+    val chainLength = reader.readU32(buffer).toU64()
+    if (
+      !reader.isValid ||
+        chainLength == 0u64 ||
+        chainLength > localeCount ||
+        chainLength > reader.remaining(buffer)
+    ) {
+      reader.fail()
+      break
+    }
+    var chain = Buf<U64>.withCapacity(chainLength)
+    var seenInChain = Buf<Bool>()
+    seenInChain.resize(localeCount, false)
+    var step = 0u64
+    while (step < chainLength && reader.isValid) decreases (chainLength - step) {
+      val targetIndex = reader.readU64(buffer)
+      if (!reader.isValid || targetIndex >= localeCount || seenInChain[targetIndex]) {
+        reader.fail()
+        break
+      }
+      seenInChain[targetIndex] = true
+      chain.push(targetIndex)
+      step = step + 1u64
+    }
+    if (
+      reader.isValid &&
+        (chain[0u64] != chainIndex || chain[chain.len - 1u64] != defaultIndex)
+    ) {
+      reader.fail()
+      break
+    }
+    fallbackChains.push(chain)
+    chainIndex = chainIndex + 1u64
+  }
+
+  LocaleGraph(defaultIndex, locales, canonicalTags, tagToIndex, fallbackChains)
+}
+
+// ---- Exported C ABI Entrypoints ----
+
+export fun i18nCompilerPing(input: &Bytes): Bytes {
+  var reader = wireReaderNew()
+  reader.expectVersion(input)
+  val tag = reader.readString(input)
+  reader.expectEnd(input)
+  var response = Bytes()
+  wireWriteHeader(response)
+  val parsed = parseLocale(tag)
+  when (parsed) {
+    is Ok -> {
+      wireWriteBool(response, true)
+      wireWriteString(response, parsed.value.toTag())
+    }
+    is Err -> {
+      wireWriteBool(response, false)
+      wireWriteString(response, "invalid")
+    }
+  }
+  response
+}
+
+export fun i18nBuildLocaleGraph(input: &Bytes): Bytes {
+  var reader = wireReaderNew()
+  reader.expectVersion(input)
+  val defaultLocale = reader.readString(input)
+  val locales = reader.readStringList(input)
+  val fallbackCount = reader.readU32(input).toU64()
+  var fallbacks = Buf<CustomFallbackEntry>()
+  if (!reader.isValid || fallbackCount > reader.remaining(input)) {
+    reader.fail()
+  }
+  var fallbackIndex = 0u64
+  while (fallbackIndex < fallbackCount && reader.isValid) decreases (fallbackCount - fallbackIndex) {
+    val source = reader.readString(input)
+    val targets = reader.readStringList(input)
+    fallbacks.push(CustomFallbackEntry(source, targets))
+    fallbackIndex = fallbackIndex + 1u64
+  }
+  val hasConfigurationFile = reader.readBool(input)
+  val configurationFile = if (hasConfigurationFile) { reader.readString(input) } else { "" }
+  reader.expectEnd(input)
+
+  var response = Bytes()
+  wireWriteHeader(response)
+  val graphResult =
+    buildLocaleGraph(defaultLocale, locales, fallbacks, hasConfigurationFile, configurationFile)
+  when (graphResult) {
+    is Ok -> {
+      wireWriteBool(response, true)
+      wireWriteU64(response, graphResult.value.defaultIndex)
+      wireWriteStringList(response, graphResult.value.canonicalTags)
+      wireWriteU32(response, graphResult.value.locales.len.checkedU32())
+      for (i in 0u64 until graphResult.value.locales.len) {
+        wireWriteString(response, graphResult.value.locales[i].language)
+        wireWriteString(response, graphResult.value.locales[i].script)
+        wireWriteString(response, graphResult.value.locales[i].region)
+        wireWriteString(response, graphResult.value.locales[i].variant)
+        wireWriteU8(response, textDirectionTag(graphResult.value.locales[i].direction()))
+      }
+      wireWriteU32(response, graphResult.value.fallbackChains.len.checkedU32())
+      for (i in 0u64 until graphResult.value.fallbackChains.len) {
+        val chain = graphResult.value.fallbackChains[i].share()
+        wireWriteU32(response, chain.len.checkedU32())
+        for (j in 0u64 until chain.len) {
+          wireWriteU64(response, chain[j])
+        }
+      }
+    }
+    is Err -> {
+      wireWriteBool(response, false)
+      wireWriteDiagnostics(response, graphResult.error)
+    }
+  }
+  response
+}
+
+export fun i18nInitStarter(input: &Bytes): Bytes {
+  var reader = wireReaderNew()
+  reader.expectVersion(input)
+  val defaultLocaleRaw = reader.readString(input)
+  val hasPackage = reader.readBool(input)
+  val packageName = if (hasPackage) { reader.readString(input) } else { "" }
+  reader.expectEnd(input)
+
+  var response = Bytes()
+  wireWriteHeader(response)
+  val localeResult = parseLocaleWithMsg(defaultLocaleRaw)
+  when (localeResult) {
+    is Err -> {
+      wireWriteU8(response, 1u8)
+      wireWriteString(response, localeResult.error)
+      return response
+    }
+    is Ok -> {
+      if (hasPackage) {
+        val packageResult = validatePackageName(packageName)
+        when (packageResult) {
+          is Err -> {
+            wireWriteU8(response, 2u8)
+            wireWriteString(response, packageResult.error)
+            return response
+          }
+          is Ok -> {}
+        }
+      }
+      val canonical = localeResult.value.toTag()
+      val starterConfiguration = buildStarterConfig(canonical, hasPackage, packageName)
+      val starterFtl = buildStarterFtl(localeResult.value.language)
+      wireWriteU8(response, 0u8)
+      wireWriteString(response, canonical)
+      wireWriteString(response, starterConfiguration)
+      wireWriteString(response, starterFtl)
+    }
+  }
+  response
+}
+
+export partial fun i18nLowerFtl(input: &Bytes): Bytes {
+  var reader = wireReaderNew()
+  reader.expectVersion(input)
+  var ast = astArenaNew()
+  val astFile = readAstFile(reader, input, ast)
+  reader.expectEnd(input)
+  var raw = rawArenaNew()
+  var diagnostics = diagnosticsNew()
+  val lowered = lowerAstFileInto(astFile, ast, raw, diagnostics)
+
+  var response = Bytes()
+  wireWriteHeader(response)
+  wireWriteDiagnostics(response, diagnostics)
+  wireWriteRawResource(response, raw, lowered)
+  response
+}
+
+private partial fun wireWriteValidatedProject(output: &mut Buf<U8>, project: &ValidatedProject) {
+  // Locales metadata
+  wireWriteU64(output, project.defaultLocaleIndex)
+  wireWriteU32(output, project.locales.len.checkedU32())
+  for (i in 0u64 until project.locales.len) {
+    wireWriteString(output, project.locales[i].tag)
+    wireWriteString(output, project.locales[i].cleverVariant)
+    wireWriteU8(output, textDirectionTag(project.locales[i].direction))
+    wireWriteString(output, project.locales[i].cardinalFunction)
+    wireWriteString(output, project.locales[i].ordinalFunction)
+    wireWriteStringList(output, project.locales[i].fallbackChainVariants)
+  }
+
+  // Enums metadata
+  wireWriteU32(output, project.enums.len.checkedU32())
+  for (i in 0u64 until project.enums.len) {
+    wireWriteU64(output, project.enums[i].id)
+    wireWriteString(output, project.enums[i].name)
+    wireWriteString(output, project.enums[i].sourceEntry)
+    wireWriteString(output, project.enums[i].sourceParameter)
+    val variants = project.enums[i].variants.share()
+    wireWriteU32(output, variants.len.checkedU32())
+    for (j in 0u64 until variants.len) {
+      wireWriteString(output, variants[j].ftlKey)
+      wireWriteString(output, variants[j].cleverName)
+    }
+  }
+
+  // Entries metadata + validated patterns
+  wireWriteU32(output, project.entries.len.checkedU32())
+  for (i in 0u64 until project.entries.len) {
+    wireWriteString(output, project.entries[i].ftlKey)
+    wireWriteString(output, project.entries[i].messageId)
+    wireWriteBool(output, project.entries[i].hasAttribute)
+    if (project.entries[i].hasAttribute) {
+      wireWriteString(output, project.entries[i].attributeId)
+    }
+    wireWriteString(output, project.entries[i].cleverMethodName)
+    val parameters = project.entries[i].parameters.share()
+    wireWriteU32(output, parameters.len.checkedU32())
+    for (j in 0u64 until parameters.len) {
+      wireWriteString(output, parameters[j].name)
+      wireWriteString(output, parameters[j].cleverName)
+      wireWriteParamType(output, parameters[j].parameterType)
+    }
+    wireWriteBool(output, project.entries[i].usesFormatter)
+    val implementations = project.entries[i].implementations.share()
+    wireWriteU32(output, implementations.len.checkedU32())
+    for (j in 0u64 until implementations.len) {
+      wireWriteString(output, implementations[j].canonicalLocale)
+      wireWriteString(output, implementations[j].sourceLocale)
+      wireWriteBool(output, implementations[j].isFallback)
+      wireWriteValidatedPattern(output, project.validatedArena, implementations[j].patternIndex)
+    }
+  }
+}
+
+private fun wireWriteCodeSections(output: &mut Buf<U8>, code: &CodeSections) {
+  wireWriteString(output, code.head)
+  wireWriteString(output, code.methods)
+  wireWriteString(output, code.helpers)
+}
+
+private fun findAstGroupIdx(astGroups: &Buf<LocaleAstGroup>, tag: &String): U64? {
+  for (groupIndex in 0u64 until astGroups.len) {
+    if (astGroups[groupIndex].canonicalTag == tag) { return Some(groupIndex) }
+  }
+  null
+}
+
+// Boundary adapter owned by `api.clvr`: decodes one locale's AST files from the wire buffer into
+// a short-lived `AstArena` and lowers them into `session`. Both `AstArena` and decoded `AstFile`s
+// are dropped immediately upon return, before non-target inlining runs.
+private partial fun decodeAndLowerLocale(
+  session: &mut LocaleInliningSession,
+  localeIndex: U64,
+  group: &LocaleAstGroup,
+  wire: &Bytes,
+) {
+  var ast = astArenaNew()
+  val files = readLocaleAstFiles(wire, group.position, group.byteLength, ast)!!
+  lowerLocaleIntoSession(session, localeIndex, files, ast)
+}
+
+// Runs the two-pass streaming lowering & inlining session in its own frame so `session` (and all
+// fallback-target `RawArena` / `rawCatalogs`) is dropped as soon as inlining finishes, before
+// entry validation and codegen begin.
+private partial fun streamInlineLocales(
+  configuration: &ProjectConfig,
+  graph: &LocaleGraph,
+  locales: &Buf<ValidatedLocale>,
+  astGroups: &Buf<LocaleAstGroup>,
+  wire: &Bytes,
+  initialFailed: Bool,
+  inlinedArena: &mut InlinedArena,
+  diagnostics: &mut Diagnostics,
+): InlinedLocales? {
+  var session = localeInliningSessionNew(graph, initialFailed)
+  val ingestOrder = localeIngestOrder(session)
+  for (orderIndex in 0u64 until ingestOrder.len) {
+    val localeIndex = ingestOrder[orderIndex]
+    val tag = locales[localeIndex].tag.share()
+    val groupIndexOption = findAstGroupIdx(astGroups, tag)
+    when (groupIndexOption) {
+      None -> recordMissingLocaleSource(session, configuration, localeIndex, tag)
+      is Some -> {
+        decodeAndLowerLocale(session, localeIndex, astGroups[groupIndexOption.value], wire)
+        if (!localeIsFallbackTarget(session, localeIndex)) {
+          inlineNonTargetLocale(session, configuration, graph, localeIndex, inlinedArena)
+        }
+      }
+    }
+  }
+  finishLocaleInlining(session, configuration, graph, inlinedArena, diagnostics)
+}
+
+private data CompiledProject(val project: ValidatedProject, val code: CodeSections)
+
+// Orchestrates streaming per-locale AST decoding + validation (`validate.clvr`) into `CodeEmitter`
+// (`codegen.clvr`) without either stage depending on the other or on wire layout.
+private partial fun compileProjectPipeline(
+  configuration: &ProjectConfig,
+  graph: &LocaleGraph,
+  astGroups: &Buf<LocaleAstGroup>,
+  wire: &Bytes,
+  wantCode: Bool,
+  keepIr: Bool,
+): Result<CompiledProject, Diagnostics> {
+  var usedTypeNames = Map<String, U64>()
+  var usedTypeOwners = Buf<String>()
+  var diagnostics = diagnosticsNew()
+
+  // 1. Validate codegen config identifiers & build ValidatedLocale table from pre-validated graph.
+  validateCodegenConfig(configuration, usedTypeNames, usedTypeOwners, diagnostics)
+  val locales = buildValidatedLocales(
+    graph,
+    configuration.hasConfigurationPath,
+    configuration.configurationPath,
+    diagnostics,
+  )
+
+  // 2-3. Stream-decode, lower, and inline locales: fallback targets first, then non-targets.
+  var initialFailed = diagnostics.hasErrors()
+  for (localeIndex in 0u64 until locales.len) {
+    val groupIndexOption = findAstGroupIdx(astGroups, locales[localeIndex].tag)
+    when (groupIndexOption) {
+      None -> { initialFailed = true }
+      is Some -> {
+        if (astGroups[groupIndexOption.value].hasSyntaxErrors) { initialFailed = true }
+      }
+    }
+  }
+
+  var inlinedArena = inlinedArenaNew()
+  val inlined = streamInlineLocales(
+    configuration,
+    graph,
+    locales,
+    astGroups,
+    wire,
+    initialFailed,
+    inlinedArena,
+    diagnostics,
+  )
+  if (inlined == null) { return Err(diagnostics) }
+  val inlinedOwned = InlinedLocales(
+    inlined.catalogs.share(),
+    inlined.hasFirstFile.share(),
+    inlined.firstFile.share(),
+  )
+
+  // 4-5. Canonical entry catalog, orphan detection, and method-name collision checks.
+  val prepared = finalizePreparedProject(
+    graph,
+    locales,
+    inlinedOwned,
+    inlinedArena,
+    diagnostics,
+  )
+  if (!prepared.ready) { return Err(diagnostics) }
+
+  var enums = Buf<EnumDef>()
+  var helpers = helperRegistryNew(wantCode)
+  var valid = !diagnostics.hasErrors()
+  var emitter = codeEmitterNew(configuration)
+  var entries = Buf<ValidatedEntry>()
+  var validatedArena = validatedArenaNew()
+
+  for (i in 0u64 until prepared.specifications.len) {
+    val step = validatePreparedEntry(
+      prepared,
+      configuration,
+      validatedArena,
+      helpers,
+      enums,
+      usedTypeNames,
+      usedTypeOwners,
+      diagnostics,
+      valid,
+      i,
+      wantCode,
+      wantCode || keepIr,
+    )
+    if (step.hasEntry) {
+      if (wantCode) {
+        emitter.emitEntry(
+          prepared.locales,
+          enums,
+          validatedArena,
+          step.entry,
+          step.fold,
+          step.sharedCalls,
+        )
+        emitter.emitPendingHelpers(enums, helpers.pendingHelpers)
+      }
+      if (keepIr) { entries.push(cloneValidatedEntry(step.entry)) }
+    }
+    clearPendingHelpers(helpers)
+    if (!valid || !keepIr) { validatedArena.clear() }
+  }
+
+  if (!valid) { return Err(diagnostics) }
+  val project = buildValidatedProject(prepared, configuration, enums, entries, validatedArena)
+  val sections = if (wantCode) {
+    emitter.finish(project)
+  } else {
+    emptyCodeSections()
+  }
+  Ok(CompiledProject(project, sections))
+}
+
+// Request: `WIRE_PROTOCOL_VERSION`, `wantCode`, `wantProject`, configuration, pre-validated
+// `LocaleGraph`, locale groups.
+// Response: `WIRE_PROTOCOL_VERSION`, `ok` flag, then either diagnostics or `CodeSections`
+// (`head`, `methods`, `helpers`), summary counts, and optional `ValidatedProject`.
+export partial fun i18nCompileProject(input: &Bytes): Bytes {
+  var reader = wireReaderNew()
+  reader.expectVersion(input)
+  val wantCode = reader.readBool(input)
+  val wantProject = reader.readBool(input)
+  val configuration = readProjectConfig(reader, input)
+  val graph = readValidatedLocaleGraph(reader, input)
+  val groups = readLocaleAstGroups(reader, input)
+  reader.expectEnd(input)
+
+  var response = Bytes()
+  wireWriteHeader(response)
+  val compiledResult =
+    compileProjectPipeline(configuration, graph, groups, input, wantCode, wantProject)
+  when (compiledResult) {
+    is Err -> {
+      wireWriteBool(response, false)
+      wireWriteDiagnostics(response, compiledResult.error)
+    }
+    is Ok -> {
+      wireWriteBool(response, true)
+      wireWriteCodeSections(response, compiledResult.value.code)
+      wireWriteU64(response, compiledResult.value.project.locales.len)
+      wireWriteU64(response, compiledResult.value.project.entryCount)
+      wireWriteU64(response, compiledResult.value.project.enums.len)
+      if (wantProject) { wireWriteValidatedProject(response, compiledResult.value.project) }
+    }
+  }
+  response
+}

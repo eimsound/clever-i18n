@@ -1,0 +1,18 @@
+[package]
+name = "i18n"
+
+[[test]]
+name = "locale"
+entry = "tests/locale_test.clvr"
+
+[[test]]
+name = "plural"
+entry = "tests/plural_test.clvr"
+
+[[test]]
+name = "bidi"
+entry = "tests/bidi_test.clvr"
+
+[[test]]
+name = "format"
+entry = "tests/format_test.clvr"

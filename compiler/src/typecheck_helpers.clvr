@@ -1,0 +1,393 @@
+package i18n.compiler
+
+import std.strings.*
+
+// On-demand lowering registry for private message helpers (`_i18nMsg0`, `_i18nMsg1`, ...). Each
+// referenced `InlinedPattern` is lowered once per canonical calling signature: nominal enum types
+// are canonicalized to `U16` discriminant tags so callers with different enum types share one
+// helper. Lowered helper bodies are queued in `pendingHelpers` for downstream codegen to drain
+// after each entry without coupling typechecking to `codegen.clvr`.
+
+data HelperMeta(
+  val name: String,
+  val usesFormatter: Bool,
+  val parameterNames: Buf<String>,
+  val isEnumTagParameter: Buf<Bool>,
+  val enumKeysByParameter: Buf<Buf<String>>,
+)
+
+data ValidatedHelper(
+  val name: String,
+  val usesFormatter: Bool,
+  val parameterDefinitions: Buf<ParamDef>,
+  val resolutions: Buf<ParamResolution>,
+  val patternIndex: U64,
+  val validatedArena: ValidatedArena,
+)
+
+data HelperRegistry(
+  val keyToId: StrU64Index,
+  val helpers: Buf<HelperMeta>,
+  // Dense patternIndex -> (index into patternVariablesList) + 1; 0 means uncached.
+  val patternVariablesIndex: Buf<U64>,
+  val patternVariablesList: Buf<Buf<String>>,
+  val recordBodies: Bool,
+  val pendingHelpers: Buf<ValidatedHelper>,
+)
+
+internal fun helperRegistryNew(recordBodies: Bool): HelperRegistry =
+  HelperRegistry(
+    strIndexNew(),
+    Buf<HelperMeta>(),
+    Buf<U64>(),
+    Buf<Buf<String>>(),
+    recordBodies,
+    Buf<ValidatedHelper>(),
+  )
+
+internal fun clearPendingHelpers(registry: &mut HelperRegistry) {
+  registry.pendingHelpers.truncate(0u64)
+}
+
+internal partial fun getPatVars(
+  inlinedArena: &InlinedArena,
+  registry: &mut HelperRegistry,
+  patternIndex: U64,
+): Buf<String> {
+  if (
+    patternIndex < registry.patternVariablesIndex.len &&
+      registry.patternVariablesIndex[patternIndex] != 0u64
+  ) {
+    return registry.patternVariablesList[registry.patternVariablesIndex[patternIndex] - 1u64].share()
+  }
+  var order = Buf<String>()
+  var firstIndex = Map<String, U64>()
+  var firstSpans = Buf<SourceSpan>()
+  collectPatternVarsInOrder(inlinedArena, patternIndex, order, firstIndex, firstSpans)
+  val index = registry.patternVariablesList.len
+  registry.patternVariablesList.push(order.share())
+  if (patternIndex >= registry.patternVariablesIndex.len) {
+    registry.patternVariablesIndex.resize(patternIndex + 1u64, 0u64)
+  }
+  registry.patternVariablesIndex[patternIndex] = index + 1u64
+  order
+}
+
+private fun resolutionSigCode(resolution: &ParamResolution): String = when (resolution) {
+  ParamResolution.String -> "S"
+  ParamResolution.DateTime -> "T"
+  is ParamResolution.Plural -> when (resolution.parameterType) {
+    ParamType.I64 -> if (resolution.kind == PluralKind.Cardinal) { "IC" } else { "IO" }
+    ParamType.U64 -> if (resolution.kind == PluralKind.Cardinal) { "UC" } else { "UO" }
+    ParamType.Decimal -> if (resolution.kind == PluralKind.Cardinal) { "DC" } else { "DO" }
+    else -> "IC"
+  }
+  is ParamResolution.Enum -> "E"
+  is ParamResolution.EnumTag -> "E"
+  ParamResolution.Poisoned -> "P"
+}
+
+private fun helperCacheKey(
+  targetPatternIndex: U64,
+  targetVariables: &Buf<String>,
+  callerParameterIndexByName: &Map<String, U64>,
+  callerResolutions: &Buf<ParamResolution>,
+): String {
+  var builder = stringBuilder()
+  builder.addU64(targetPatternIndex)
+  builder.add("|")
+  for (i in 0u64 until targetVariables.len) {
+    val callerIndex = callerParameterIndexByName.get(targetVariables[i])!!
+    builder.add(resolutionSigCode(callerResolutions[callerIndex]))
+    builder.add(",")
+  }
+  builder.build()
+}
+
+private fun strBufPrefixMatches(prefix: &Buf<String>, full: &Buf<String>): Bool {
+  if (prefix.len > full.len) { return false }
+  for (i in 0u64 until prefix.len) {
+    if (prefix[i] != full[i]) { return false }
+  }
+  true
+}
+
+private fun enumVariantsPrefixMatches(prefix: &Buf<String>, variants: &Buf<EnumVariantDef>): Bool {
+  if (prefix.len > variants.len) { return false }
+  for (i in 0u64 until prefix.len) {
+    if (prefix[i] != variants[i].ftlKey) { return false }
+  }
+  true
+}
+
+private fun findKeyIdx(keys: &Buf<String>, needle: &String): U64? {
+  for (i in 0u64 until keys.len) {
+    if (keys[i] == needle) { return Some(i) }
+  }
+  null
+}
+
+private fun findLookupCleverName(lookup: &Buf<VariantLookupEntry>, ftlKey: &String): String? {
+  for (i in 0u64 until lookup.len) {
+    if (lookup[i].ftlKey == ftlKey) { return Some(lookup[i].cleverName.share()) }
+  }
+  null
+}
+
+private fun buildEnumArgKind(
+  targetKeys: &Buf<String>,
+  callerResolution: &ParamResolution,
+  enums: &Buf<EnumDef>,
+): CallArgKind = when (callerResolution) {
+  is ParamResolution.Enum -> {
+    if (enumVariantsPrefixMatches(targetKeys, enums[callerResolution.enumId].variants)) {
+      CallArgKind.EnumDiscriminant
+    } else {
+      var pairs = Buf<EnumToTagPair>()
+      for (j in 0u64 until targetKeys.len) {
+        val cleverNameOption = findLookupCleverName(callerResolution.lookup, targetKeys[j])
+        when (cleverNameOption) {
+          is Some -> pairs.push(EnumToTagPair(cleverNameOption.value.share(), checkedEnumTag(j)))
+          None -> {}
+        }
+      }
+      CallArgKind.EnumToTagRemap(callerResolution.enumId, pairs)
+    }
+  }
+  is ParamResolution.EnumTag -> {
+    if (strBufPrefixMatches(targetKeys, callerResolution.keys)) {
+      CallArgKind.Direct
+    } else {
+      var pairs = Buf<TagToTagPair>()
+      for (j in 0u64 until targetKeys.len) {
+        val sourceOption = findKeyIdx(callerResolution.keys, targetKeys[j])
+        when (sourceOption) {
+          is Some ->
+            pairs.push(TagToTagPair(checkedEnumTag(sourceOption.value), checkedEnumTag(j)))
+          None -> {}
+        }
+      }
+      CallArgKind.TagToTagRemap(pairs)
+    }
+  }
+  else -> CallArgKind.Direct
+}
+
+internal fun buildCallArgs(
+  metadata: &HelperMeta,
+  callerParameterIndexByName: &Map<String, U64>,
+  callerResolutions: &Buf<ParamResolution>,
+  enums: &Buf<EnumDef>,
+): Buf<ValidatedCallArg> {
+  var arguments = Buf<ValidatedCallArg>.withCapacity(metadata.parameterNames.len)
+  for (k in 0u64 until metadata.parameterNames.len) {
+    val callerIndex = callerParameterIndexByName.get(metadata.parameterNames[k])!!
+    val kind = if (metadata.isEnumTagParameter[k]) {
+      buildEnumArgKind(metadata.enumKeysByParameter[k], callerResolutions[callerIndex], enums)
+    } else {
+      CallArgKind.Direct
+    }
+    arguments.push(ValidatedCallArg(callerIndex, kind))
+  }
+  arguments
+}
+
+private partial fun helperParamFromCaller(
+  inlinedArena: &InlinedArena,
+  targetPatternIndex: U64,
+  variableName: &String,
+  parameterCleverName: &String,
+  callerResolution: &ParamResolution,
+  outputDefinitions: &mut Buf<ParamDef>,
+  outputResolutions: &mut Buf<ParamResolution>,
+  outputIsEnumTag: &mut Buf<Bool>,
+  outputEnumKeys: &mut Buf<Buf<String>>,
+) {
+  when (callerResolution) {
+    ParamResolution.String -> {
+      outputDefinitions.push(
+        ParamDef(variableName.share(), parameterCleverName.share(), ParamType.String),
+      )
+      outputResolutions.push(ParamResolution.String)
+      outputIsEnumTag.push(false)
+      outputEnumKeys.push(Buf<String>())
+    }
+    ParamResolution.DateTime -> {
+      outputDefinitions.push(
+        ParamDef(variableName.share(), parameterCleverName.share(), ParamType.DateTime),
+      )
+      outputResolutions.push(ParamResolution.DateTime)
+      outputIsEnumTag.push(false)
+      outputEnumKeys.push(Buf<String>())
+    }
+    is ParamResolution.Plural -> {
+      outputDefinitions.push(
+        ParamDef(variableName.share(), parameterCleverName.share(), callerResolution.parameterType),
+      )
+      outputResolutions.push(
+        ParamResolution.Plural(callerResolution.parameterType, callerResolution.kind),
+      )
+      outputIsEnumTag.push(false)
+      outputEnumKeys.push(Buf<String>())
+    }
+    is ParamResolution.Enum -> {
+      val keys = collectTargetEnumKeys(inlinedArena, targetPatternIndex, variableName)
+      outputDefinitions.push(
+        ParamDef(variableName.share(), parameterCleverName.share(), ParamType.U64),
+      )
+      outputResolutions.push(ParamResolution.EnumTag(keys.share()))
+      outputIsEnumTag.push(true)
+      outputEnumKeys.push(keys)
+    }
+    is ParamResolution.EnumTag -> {
+      val keys = collectTargetEnumKeys(inlinedArena, targetPatternIndex, variableName)
+      outputDefinitions.push(
+        ParamDef(variableName.share(), parameterCleverName.share(), ParamType.U64),
+      )
+      outputResolutions.push(ParamResolution.EnumTag(keys.share()))
+      outputIsEnumTag.push(true)
+      outputEnumKeys.push(keys)
+    }
+    ParamResolution.Poisoned -> {
+      outputDefinitions.push(
+        ParamDef(variableName.share(), parameterCleverName.share(), ParamType.String),
+      )
+      outputResolutions.push(ParamResolution.Poisoned)
+      outputIsEnumTag.push(false)
+      outputEnumKeys.push(Buf<String>())
+    }
+  }
+}
+
+internal partial fun ensureHelper(
+  inlinedArena: &InlinedArena,
+  registry: &mut HelperRegistry,
+  targetPatternIndex: U64,
+  callerParameterIndexByName: &Map<String, U64>,
+  callerResolutions: &Buf<ParamResolution>,
+  hasFile: Bool,
+  file: &String,
+  enums: &Buf<EnumDef>,
+  diagnostics: &mut Diagnostics,
+): U64 {
+  val targetVariables = getPatVars(inlinedArena, registry, targetPatternIndex)
+  val key = helperCacheKey(
+    targetPatternIndex,
+    targetVariables,
+    callerParameterIndexByName,
+    callerResolutions,
+  )
+  val hitOption = strIndexGet(registry.keyToId, key)
+  when (hitOption) {
+    is Some -> return hitOption.value
+    None -> {}
+  }
+
+  var helperParameterIndexByName = Map<String, U64>()
+  var helperParameterDefinitions = Buf<ParamDef>.withCapacity(targetVariables.len)
+  var helperResolutions = Buf<ParamResolution>.withCapacity(targetVariables.len)
+  var helperIsEnumTag = Buf<Bool>.withCapacity(targetVariables.len)
+  var helperEnumKeys = Buf<Buf<String>>.withCapacity(targetVariables.len)
+  for (k in 0u64 until targetVariables.len) {
+    val variableName = targetVariables[k].share()
+    val callerIndex = callerParameterIndexByName.get(variableName)!!
+    helperParameterIndexByName.set(variableName.share(), k)
+    helperParamFromCaller(
+      inlinedArena,
+      targetPatternIndex,
+      variableName,
+      "_parameter$k",
+      callerResolutions[callerIndex],
+      helperParameterDefinitions,
+      helperResolutions,
+      helperIsEnumTag,
+      helperEnumKeys,
+    )
+  }
+
+  val beforeDiagnostics = diagnostics.len()
+  var helperValidatedArena = validatedArenaNew()
+  val helperPatternIndex = lowerValidatedPattern(
+    inlinedArena,
+    helperValidatedArena,
+    registry,
+    targetPatternIndex,
+    hasFile,
+    file,
+    helperParameterIndexByName,
+    helperParameterDefinitions,
+    helperResolutions,
+    enums,
+    diagnostics,
+  )
+  val helperUsesFormatter = patternUsesFormatter(helperValidatedArena, helperPatternIndex)
+
+  val helperId = registry.helpers.len
+  val helperName = "_i18nMsg$helperId"
+  registry.helpers.push(
+    HelperMeta(
+      helperName.share(),
+      helperUsesFormatter,
+      targetVariables,
+      helperIsEnumTag,
+      helperEnumKeys,
+    ),
+  )
+  strIndexInsert(registry.keyToId, key, helperId)
+
+  if (registry.recordBodies && !diagnostics.hasErrorsSince(beforeDiagnostics)) {
+    registry.pendingHelpers.push(
+      ValidatedHelper(
+        helperName,
+        helperUsesFormatter,
+        helperParameterDefinitions,
+        helperResolutions,
+        helperPatternIndex,
+        helperValidatedArena,
+      ),
+    )
+  }
+
+  helperId
+}
+
+internal partial fun makeMessageCall(
+  inlinedArena: &InlinedArena,
+  validatedArena: &mut ValidatedArena,
+  registry: &mut HelperRegistry,
+  targetKey: &String,
+  targetPatternIndex: U64,
+  isolate: Bool,
+  callerParameterIndexByName: &Map<String, U64>,
+  callerResolutions: &Buf<ParamResolution>,
+  hasFile: Bool,
+  file: &String,
+  enums: &Buf<EnumDef>,
+  diagnostics: &mut Diagnostics,
+): U64 {
+  val helperId = ensureHelper(
+    inlinedArena,
+    registry,
+    targetPatternIndex,
+    callerParameterIndexByName,
+    callerResolutions,
+    hasFile,
+    file,
+    enums,
+    diagnostics,
+  )
+  val arguments = buildCallArgs(
+    registry.helpers[helperId],
+    callerParameterIndexByName,
+    callerResolutions,
+    enums,
+  )
+  val call = ValidatedMessageCall(
+    targetKey.share(),
+    registry.helpers[helperId].name.share(),
+    registry.helpers[helperId].usesFormatter,
+    isolate,
+    arguments,
+  )
+  validatedArena.addMessageCall(call)
+}

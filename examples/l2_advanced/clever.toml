@@ -1,0 +1,9 @@
+[package]
+name = "example.l2"
+
+[deps]
+i18n = { path = "../../runtime" }
+
+[[test]]
+name = "l2_e2e"
+entry = "tests/l2_e2e_test.clvr"

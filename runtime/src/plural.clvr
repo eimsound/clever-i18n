@@ -1,0 +1,1358 @@
+package i18n
+
+const MAX_DECIMAL_SCALE: U8 = 18u8
+
+@derive(Eq, Show)
+enum PluralCategory: U8 {
+  Zero = 0,
+  One = 1,
+  Two = 2,
+  Few = 3,
+  Many = 4,
+  Other = 5,
+}
+
+@derive(Eq, Show)
+enum CardinalRuleId: U8 {
+  Other = 0,
+  En = 1,
+  OneN = 2,
+  ZeroOneN = 3,
+  Hy = 4,
+  Da = 5,
+  Fr = 6,
+  Pt = 7,
+  Es = 8,
+  It = 9,
+  Ru = 10,
+  Be = 11,
+  Pl = 12,
+  Cs = 13,
+  Ar = 14,
+  Sl = 15,
+  Lt = 16,
+  Lv = 17,
+  He = 18,
+  Cy = 19,
+  Ga = 20,
+  Ro = 21,
+  Mk = 22,
+}
+
+@derive(Eq, Show)
+enum OrdinalRuleId: U8 {
+  Other = 0,
+  En = 1,
+  Fr = 2,
+  Cy = 3,
+  Hu = 4,
+  It = 5,
+  Scn = 6,
+  Sv = 7,
+  Uk = 8,
+  Az = 9,
+  Ka = 10,
+  Sq = 11,
+  Ca = 12,
+}
+
+// Exact integer CLDR LDML plural operands (zero floating-point).
+// integerDigits (TR35 i): integer digits of |n|
+// fractionDigitCount (TR35 v): visible fraction digit count (with trailing zeros)
+// fractionDigitCountWithoutTrailingZeros (TR35 w): visible fraction digit count (without trailing zeros)
+// fractionDigits (TR35 f): visible fractional digits as integer (with trailing zeros)
+// fractionDigitsWithoutTrailingZeros (TR35 t): visible fractional digits as integer (without trailing zeros)
+// compactDecimalExponent (TR35 c): compact decimal exponent (0 for standard numbers)
+@derive(Eq, Show)
+data PluralOperands(
+  val integerDigits: U64,
+  val fractionDigitCount: U8,
+  val fractionDigitCountWithoutTrailingZeros: U8,
+  val fractionDigits: U64,
+  val fractionDigitsWithoutTrailingZeros: U64,
+  val compactDecimalExponent: U8,
+)
+
+private fun pow10U64(scale: U8): U64 = when (scale) {
+  0u8 -> 1u64
+  1u8 -> 10u64
+  2u8 -> 100u64
+  3u8 -> 1_000u64
+  4u8 -> 10_000u64
+  5u8 -> 100_000u64
+  6u8 -> 1_000_000u64
+  7u8 -> 10_000_000u64
+  8u8 -> 100_000_000u64
+  9u8 -> 1_000_000_000u64
+  10u8 -> 10_000_000_000u64
+  11u8 -> 100_000_000_000u64
+  12u8 -> 1_000_000_000_000u64
+  13u8 -> 10_000_000_000_000u64
+  14u8 -> 100_000_000_000_000u64
+  15u8 -> 1_000_000_000_000_000u64
+  16u8 -> 10_000_000_000_000_000u64
+  17u8 -> 100_000_000_000_000_000u64
+  else -> 1_000_000_000_000_000_000u64
+}
+
+fun pluralOperandsU64(value: U64): PluralOperands =
+  PluralOperands(value, 0u8, 0u8, 0u64, 0u64, 0u8)
+
+fun pluralOperandsI64(value: I64): PluralOperands =
+  PluralOperands(uabs(value), 0u8, 0u8, 0u64, 0u64, 0u8)
+
+fun pluralOperandsDecimal(
+  integerPart: I64,
+  fractionalDigits: U64,
+  scale: U8,
+): PluralOperands {
+  val integerDigits = uabs(integerPart)
+  if (scale == 0u8) { return PluralOperands(integerDigits, 0u8, 0u8, 0u64, 0u64, 0u8) }
+  val fractionDigitCount: U8 = if (scale > MAX_DECIMAL_SCALE) { MAX_DECIMAL_SCALE } else { scale }
+  val fractionDigits = fractionalDigits % pow10U64(fractionDigitCount)
+  if (fractionDigits == 0u64) {
+    return PluralOperands(integerDigits, fractionDigitCount, 0u8, 0u64, 0u64, 0u8)
+  }
+  var trimmedFractionDigits = fractionDigits
+  var trimmedFractionDigitCount = fractionDigitCount
+  while (trimmedFractionDigitCount > 0u8 && trimmedFractionDigits % 10u64 == 0u64) decreases (
+    trimmedFractionDigitCount
+  ) {
+    trimmedFractionDigits = trimmedFractionDigits / 10u64
+    trimmedFractionDigitCount = trimmedFractionDigitCount - 1u8
+  }
+  PluralOperands(
+    integerDigits,
+    fractionDigitCount,
+    trimmedFractionDigitCount,
+    fractionDigits,
+    trimmedFractionDigits,
+    0u8,
+  )
+}
+
+// ---- CLDR Cardinal Plural Rules --------------------------------------------------------------
+
+fun cardinalOther(operands: &PluralOperands): PluralCategory = PluralCategory.Other
+
+fun cardinalEn(operands: &PluralOperands): PluralCategory =
+  if (
+    operands.integerDigits == 1u64 &&
+      operands.fractionDigitCount == 0u8 &&
+      operands.compactDecimalExponent == 0u8
+  ) {
+    PluralCategory.One
+  } else {
+    PluralCategory.Other
+  }
+
+fun cardinalOneN(operands: &PluralOperands): PluralCategory =
+  if (
+    operands.integerDigits == 1u64 &&
+      operands.fractionDigitsWithoutTrailingZeros == 0u64 &&
+      operands.compactDecimalExponent == 0u8
+  ) {
+    PluralCategory.One
+  } else {
+    PluralCategory.Other
+  }
+
+fun cardinalZeroOneN(operands: &PluralOperands): PluralCategory =
+  if (
+    (operands.integerDigits == 0u64 || operands.integerDigits == 1u64) &&
+      operands.fractionDigitsWithoutTrailingZeros == 0u64 &&
+      operands.compactDecimalExponent == 0u8
+  ) {
+    PluralCategory.One
+  } else {
+    PluralCategory.Other
+  }
+
+fun cardinalHy(operands: &PluralOperands): PluralCategory =
+  if (
+    (operands.integerDigits == 0u64 || operands.integerDigits == 1u64) &&
+      operands.compactDecimalExponent == 0u8
+  ) {
+    PluralCategory.One
+  } else {
+    PluralCategory.Other
+  }
+
+fun cardinalDa(operands: &PluralOperands): PluralCategory =
+  if (
+    operands.compactDecimalExponent == 0u8 &&
+      (
+        (operands.integerDigits == 1u64 && operands.fractionDigitsWithoutTrailingZeros == 0u64) ||
+          (
+            operands.fractionDigitsWithoutTrailingZeros != 0u64 &&
+              (operands.integerDigits == 0u64 || operands.integerDigits == 1u64)
+          )
+      )
+  ) {
+    PluralCategory.One
+  } else {
+    PluralCategory.Other
+  }
+
+fun cardinalFr(operands: &PluralOperands): PluralCategory {
+  if (
+    (
+      operands.compactDecimalExponent == 0u8 &&
+        operands.integerDigits != 0u64 &&
+        operands.integerDigits % 1_000_000u64 == 0u64 &&
+        operands.fractionDigitCount == 0u8
+    ) ||
+      operands.compactDecimalExponent > 5u8
+  ) {
+    return PluralCategory.Many
+  }
+  if (
+    operands.compactDecimalExponent == 0u8 &&
+      (operands.integerDigits == 0u64 || operands.integerDigits == 1u64)
+  ) {
+    return PluralCategory.One
+  }
+  PluralCategory.Other
+}
+
+fun cardinalPt(operands: &PluralOperands): PluralCategory {
+  if (
+    (
+      operands.compactDecimalExponent == 0u8 &&
+        operands.integerDigits != 0u64 &&
+        operands.integerDigits % 1_000_000u64 == 0u64 &&
+        operands.fractionDigitCount == 0u8
+    ) ||
+      operands.compactDecimalExponent > 5u8
+  ) {
+    return PluralCategory.Many
+  }
+  if (
+    operands.compactDecimalExponent == 0u8 &&
+      (operands.integerDigits == 0u64 || operands.integerDigits == 1u64)
+  ) {
+    return PluralCategory.One
+  }
+  PluralCategory.Other
+}
+
+fun cardinalEs(operands: &PluralOperands): PluralCategory {
+  if (
+    (
+      operands.compactDecimalExponent == 0u8 &&
+        operands.integerDigits != 0u64 &&
+        operands.integerDigits % 1_000_000u64 == 0u64 &&
+        operands.fractionDigitCount == 0u8
+    ) ||
+      operands.compactDecimalExponent > 5u8
+  ) {
+    return PluralCategory.Many
+  }
+  if (
+    operands.compactDecimalExponent == 0u8 &&
+      operands.integerDigits == 1u64 &&
+      operands.fractionDigitsWithoutTrailingZeros == 0u64
+  ) {
+    return PluralCategory.One
+  }
+  PluralCategory.Other
+}
+
+fun cardinalIt(operands: &PluralOperands): PluralCategory {
+  if (
+    (
+      operands.compactDecimalExponent == 0u8 &&
+        operands.integerDigits != 0u64 &&
+        operands.integerDigits % 1_000_000u64 == 0u64 &&
+        operands.fractionDigitCount == 0u8
+    ) ||
+      operands.compactDecimalExponent > 5u8
+  ) {
+    return PluralCategory.Many
+  }
+  if (
+    operands.compactDecimalExponent == 0u8 &&
+      operands.integerDigits == 1u64 &&
+      operands.fractionDigitCount == 0u8
+  ) {
+    return PluralCategory.One
+  }
+  PluralCategory.Other
+}
+
+fun cardinalRu(operands: &PluralOperands): PluralCategory {
+  if (operands.fractionDigitCount != 0u8) { return PluralCategory.Other }
+  val modulo10 = operands.integerDigits % 10u64
+  val modulo100 = operands.integerDigits % 100u64
+  if (modulo10 == 1u64 && modulo100 != 11u64) { return PluralCategory.One }
+  if (modulo10 >= 2u64 && modulo10 <= 4u64 && (modulo100 < 12u64 || modulo100 > 14u64)) {
+    return PluralCategory.Few
+  }
+  if (
+    modulo10 == 0u64 ||
+      (modulo10 >= 5u64 && modulo10 <= 9u64) ||
+      (modulo100 >= 11u64 && modulo100 <= 14u64)
+  ) {
+    return PluralCategory.Many
+  }
+  PluralCategory.Other
+}
+
+fun cardinalBe(operands: &PluralOperands): PluralCategory {
+  if (
+    operands.fractionDigitsWithoutTrailingZeros != 0u64 ||
+      operands.compactDecimalExponent != 0u8
+  ) {
+    return PluralCategory.Other
+  }
+  val modulo10 = operands.integerDigits % 10u64
+  val modulo100 = operands.integerDigits % 100u64
+  if (modulo10 == 1u64 && modulo100 != 11u64) { return PluralCategory.One }
+  if (modulo10 >= 2u64 && modulo10 <= 4u64 && (modulo100 < 12u64 || modulo100 > 14u64)) {
+    return PluralCategory.Few
+  }
+  if (
+    modulo10 == 0u64 ||
+      (modulo10 >= 5u64 && modulo10 <= 9u64) ||
+      (modulo100 >= 11u64 && modulo100 <= 14u64)
+  ) {
+    return PluralCategory.Many
+  }
+  PluralCategory.Other
+}
+
+fun cardinalPl(operands: &PluralOperands): PluralCategory {
+  if (operands.fractionDigitCount != 0u8) { return PluralCategory.Other }
+  if (operands.integerDigits == 1u64) { return PluralCategory.One }
+  val modulo10 = operands.integerDigits % 10u64
+  val modulo100 = operands.integerDigits % 100u64
+  if (modulo10 >= 2u64 && modulo10 <= 4u64 && (modulo100 < 12u64 || modulo100 > 14u64)) {
+    return PluralCategory.Few
+  }
+  if (
+    (operands.integerDigits != 1u64 && modulo10 <= 1u64) ||
+      (modulo10 >= 5u64 && modulo10 <= 9u64) ||
+      (modulo100 >= 12u64 && modulo100 <= 14u64)
+  ) {
+    return PluralCategory.Many
+  }
+  PluralCategory.Other
+}
+
+fun cardinalCs(operands: &PluralOperands): PluralCategory {
+  if (operands.fractionDigitCount != 0u8) { return PluralCategory.Many }
+  if (operands.integerDigits == 1u64) { return PluralCategory.One }
+  if (operands.integerDigits >= 2u64 && operands.integerDigits <= 4u64) {
+    return PluralCategory.Few
+  }
+  PluralCategory.Other
+}
+
+fun cardinalAr(operands: &PluralOperands): PluralCategory {
+  if (operands.fractionDigitsWithoutTrailingZeros != 0u64) { return PluralCategory.Other }
+  if (operands.integerDigits == 0u64) { return PluralCategory.Zero }
+  if (operands.integerDigits == 1u64) { return PluralCategory.One }
+  if (operands.integerDigits == 2u64) { return PluralCategory.Two }
+  val modulo100 = operands.integerDigits % 100u64
+  if (modulo100 >= 3u64 && modulo100 <= 10u64) { return PluralCategory.Few }
+  if (modulo100 >= 11u64 && modulo100 <= 99u64) { return PluralCategory.Many }
+  PluralCategory.Other
+}
+
+fun cardinalSl(operands: &PluralOperands): PluralCategory {
+  if (operands.fractionDigitCount != 0u8) { return PluralCategory.Few }
+  val modulo100 = operands.integerDigits % 100u64
+  if (modulo100 == 1u64) { return PluralCategory.One }
+  if (modulo100 == 2u64) { return PluralCategory.Two }
+  if (modulo100 == 3u64 || modulo100 == 4u64) { return PluralCategory.Few }
+  PluralCategory.Other
+}
+
+fun cardinalLt(operands: &PluralOperands): PluralCategory {
+  if (operands.fractionDigits != 0u64) { return PluralCategory.Many }
+  if (operands.fractionDigitsWithoutTrailingZeros != 0u64) { return PluralCategory.Other }
+  val modulo10 = operands.integerDigits % 10u64
+  val modulo100 = operands.integerDigits % 100u64
+  val isTeen = modulo100 >= 11u64 && modulo100 <= 19u64
+  if (modulo10 == 1u64 && !isTeen) { return PluralCategory.One }
+  if (modulo10 >= 2u64 && modulo10 <= 9u64 && !isTeen) { return PluralCategory.Few }
+  PluralCategory.Other
+}
+
+fun cardinalLv(operands: &PluralOperands): PluralCategory {
+  val isExactInteger = operands.fractionDigitsWithoutTrailingZeros == 0u64
+  val modulo10 = operands.integerDigits % 10u64
+  val modulo100 = operands.integerDigits % 100u64
+  val fractionModulo10 = operands.fractionDigits % 10u64
+  val fractionModulo100 = operands.fractionDigits % 100u64
+  if (
+    (isExactInteger && (modulo10 == 0u64 || (modulo100 >= 11u64 && modulo100 <= 19u64))) ||
+      (operands.fractionDigitCount == 2u8 && fractionModulo100 >= 11u64 && fractionModulo100 <= 19u64)
+  ) {
+    return PluralCategory.Zero
+  }
+  if (
+    (isExactInteger && modulo10 == 1u64 && modulo100 != 11u64) ||
+      (operands.fractionDigitCount == 2u8 && fractionModulo10 == 1u64 && fractionModulo100 != 11u64) ||
+      (operands.fractionDigitCount != 2u8 && fractionModulo10 == 1u64)
+  ) {
+    return PluralCategory.One
+  }
+  PluralCategory.Other
+}
+
+fun cardinalHe(operands: &PluralOperands): PluralCategory {
+  if (
+    (operands.integerDigits == 1u64 && operands.fractionDigitCount == 0u8) ||
+      (operands.integerDigits == 0u64 && operands.fractionDigitCount != 0u8)
+  ) {
+    return PluralCategory.One
+  }
+  if (operands.integerDigits == 2u64 && operands.fractionDigitCount == 0u8) {
+    return PluralCategory.Two
+  }
+  PluralCategory.Other
+}
+
+fun cardinalCy(operands: &PluralOperands): PluralCategory {
+  if (operands.fractionDigitsWithoutTrailingZeros != 0u64) { return PluralCategory.Other }
+  if (operands.integerDigits == 0u64) { return PluralCategory.Zero }
+  if (operands.integerDigits == 1u64) { return PluralCategory.One }
+  if (operands.integerDigits == 2u64) { return PluralCategory.Two }
+  if (operands.integerDigits == 3u64) { return PluralCategory.Few }
+  if (operands.integerDigits == 6u64) { return PluralCategory.Many }
+  PluralCategory.Other
+}
+
+fun cardinalGa(operands: &PluralOperands): PluralCategory {
+  if (operands.fractionDigitsWithoutTrailingZeros != 0u64) { return PluralCategory.Other }
+  if (operands.integerDigits == 1u64) { return PluralCategory.One }
+  if (operands.integerDigits == 2u64) { return PluralCategory.Two }
+  if (operands.integerDigits >= 3u64 && operands.integerDigits <= 6u64) {
+    return PluralCategory.Few
+  }
+  if (operands.integerDigits >= 7u64 && operands.integerDigits <= 10u64) {
+    return PluralCategory.Many
+  }
+  PluralCategory.Other
+}
+
+fun cardinalRo(operands: &PluralOperands): PluralCategory {
+  if (operands.integerDigits == 1u64 && operands.fractionDigitCount == 0u8) {
+    return PluralCategory.One
+  }
+  val modulo100 = operands.integerDigits % 100u64
+  if (
+    operands.fractionDigitCount != 0u8 ||
+      (
+        operands.fractionDigitsWithoutTrailingZeros == 0u64 &&
+          (
+            operands.integerDigits == 0u64 ||
+              (operands.integerDigits != 1u64 && modulo100 >= 1u64 && modulo100 <= 19u64)
+          )
+      )
+  ) {
+    return PluralCategory.Few
+  }
+  PluralCategory.Other
+}
+
+fun cardinalMk(operands: &PluralOperands): PluralCategory {
+  if (
+    (
+      operands.fractionDigitCount == 0u8 &&
+        operands.integerDigits % 10u64 == 1u64 &&
+        operands.integerDigits % 100u64 != 11u64
+    ) ||
+      (operands.fractionDigits % 10u64 == 1u64 && operands.fractionDigits % 100u64 != 11u64)
+  ) {
+    return PluralCategory.One
+  }
+  PluralCategory.Other
+}
+
+// ---- CLDR Ordinal Plural Rules ---------------------------------------------------------------
+
+fun ordinalOther(operands: &PluralOperands): PluralCategory = PluralCategory.Other
+
+fun ordinalEn(operands: &PluralOperands): PluralCategory {
+  if (operands.fractionDigitsWithoutTrailingZeros != 0u64) { return PluralCategory.Other }
+  val modulo10 = operands.integerDigits % 10u64
+  val modulo100 = operands.integerDigits % 100u64
+  if (modulo10 == 1u64 && modulo100 != 11u64) { return PluralCategory.One }
+  if (modulo10 == 2u64 && modulo100 != 12u64) { return PluralCategory.Two }
+  if (modulo10 == 3u64 && modulo100 != 13u64) { return PluralCategory.Few }
+  PluralCategory.Other
+}
+
+fun ordinalFr(operands: &PluralOperands): PluralCategory =
+  if (operands.fractionDigitsWithoutTrailingZeros == 0u64 && operands.integerDigits == 1u64) {
+    PluralCategory.One
+  } else {
+    PluralCategory.Other
+  }
+
+fun ordinalCy(operands: &PluralOperands): PluralCategory {
+  if (operands.fractionDigitsWithoutTrailingZeros != 0u64) { return PluralCategory.Other }
+  if (
+    operands.integerDigits == 0u64 ||
+      (operands.integerDigits >= 7u64 && operands.integerDigits <= 9u64)
+  ) {
+    return PluralCategory.Zero
+  }
+  if (operands.integerDigits == 1u64) { return PluralCategory.One }
+  if (operands.integerDigits == 2u64) { return PluralCategory.Two }
+  if (operands.integerDigits == 3u64 || operands.integerDigits == 4u64) {
+    return PluralCategory.Few
+  }
+  if (operands.integerDigits == 5u64 || operands.integerDigits == 6u64) {
+    return PluralCategory.Many
+  }
+  PluralCategory.Other
+}
+
+fun ordinalHu(operands: &PluralOperands): PluralCategory =
+  if (
+    operands.fractionDigitsWithoutTrailingZeros == 0u64 &&
+      (operands.integerDigits == 1u64 || operands.integerDigits == 5u64)
+  ) {
+    PluralCategory.One
+  } else {
+    PluralCategory.Other
+  }
+
+fun ordinalIt(operands: &PluralOperands): PluralCategory =
+  if (
+    operands.fractionDigitsWithoutTrailingZeros == 0u64 &&
+      (
+        operands.integerDigits == 11u64 ||
+          operands.integerDigits == 8u64 ||
+          operands.integerDigits == 80u64 ||
+          operands.integerDigits == 800u64
+      )
+  ) {
+    PluralCategory.Many
+  } else {
+    PluralCategory.Other
+  }
+
+fun ordinalScn(operands: &PluralOperands): PluralCategory =
+  if (
+    operands.fractionDigitsWithoutTrailingZeros == 0u64 &&
+      operands.compactDecimalExponent == 0u8 &&
+      (
+        operands.integerDigits == 8u64 ||
+          operands.integerDigits == 11u64 ||
+          (operands.integerDigits >= 80u64 && operands.integerDigits <= 89u64) ||
+          (operands.integerDigits >= 800u64 && operands.integerDigits <= 899u64)
+      )
+  ) {
+    PluralCategory.Many
+  } else {
+    PluralCategory.Other
+  }
+
+fun ordinalSv(operands: &PluralOperands): PluralCategory {
+  if (operands.fractionDigitsWithoutTrailingZeros != 0u64) { return PluralCategory.Other }
+  val modulo10 = operands.integerDigits % 10u64
+  val modulo100 = operands.integerDigits % 100u64
+  if ((modulo10 == 1u64 || modulo10 == 2u64) && modulo100 != 11u64 && modulo100 != 12u64) {
+    return PluralCategory.One
+  }
+  PluralCategory.Other
+}
+
+fun ordinalUk(operands: &PluralOperands): PluralCategory {
+  if (operands.fractionDigitsWithoutTrailingZeros != 0u64) { return PluralCategory.Other }
+  if (operands.integerDigits % 10u64 == 3u64 && operands.integerDigits % 100u64 != 13u64) {
+    return PluralCategory.Few
+  }
+  PluralCategory.Other
+}
+
+fun ordinalAz(operands: &PluralOperands): PluralCategory {
+  val modulo10 = operands.integerDigits % 10u64
+  val modulo100 = operands.integerDigits % 100u64
+  val modulo1000 = operands.integerDigits % 1000u64
+  if (
+    modulo10 == 1u64 ||
+      modulo10 == 2u64 ||
+      modulo10 == 5u64 ||
+      modulo10 == 7u64 ||
+      modulo10 == 8u64 ||
+      modulo100 == 20u64 ||
+      modulo100 == 50u64 ||
+      modulo100 == 70u64 ||
+      modulo100 == 80u64
+  ) {
+    return PluralCategory.One
+  }
+  if (
+    modulo10 == 3u64 ||
+      modulo10 == 4u64 ||
+      modulo1000 == 100u64 ||
+      modulo1000 == 200u64 ||
+      modulo1000 == 300u64 ||
+      modulo1000 == 400u64 ||
+      modulo1000 == 500u64 ||
+      modulo1000 == 600u64 ||
+      modulo1000 == 700u64 ||
+      modulo1000 == 800u64 ||
+      modulo1000 == 900u64
+  ) {
+    return PluralCategory.Few
+  }
+  if (
+    operands.integerDigits == 0u64 ||
+      modulo10 == 6u64 ||
+      modulo100 == 40u64 ||
+      modulo100 == 60u64 ||
+      modulo100 == 90u64
+  ) {
+    return PluralCategory.Many
+  }
+  PluralCategory.Other
+}
+
+fun ordinalKa(operands: &PluralOperands): PluralCategory {
+  if (operands.integerDigits == 1u64) { return PluralCategory.One }
+  val modulo100 = operands.integerDigits % 100u64
+  if (
+    operands.integerDigits == 0u64 ||
+      (modulo100 >= 2u64 && modulo100 <= 20u64) ||
+      modulo100 == 40u64 ||
+      modulo100 == 60u64 ||
+      modulo100 == 80u64
+  ) {
+    return PluralCategory.Many
+  }
+  PluralCategory.Other
+}
+
+fun ordinalSq(operands: &PluralOperands): PluralCategory {
+  if (operands.fractionDigitsWithoutTrailingZeros != 0u64) { return PluralCategory.Other }
+  if (operands.integerDigits == 1u64) { return PluralCategory.One }
+  if (operands.integerDigits % 10u64 == 4u64 && operands.integerDigits % 100u64 != 14u64) {
+    return PluralCategory.Many
+  }
+  PluralCategory.Other
+}
+
+fun ordinalCa(operands: &PluralOperands): PluralCategory {
+  if (operands.fractionDigitsWithoutTrailingZeros != 0u64) { return PluralCategory.Other }
+  if (operands.integerDigits == 1u64 || operands.integerDigits == 3u64) {
+    return PluralCategory.One
+  }
+  if (operands.integerDigits == 2u64) { return PluralCategory.Two }
+  if (operands.integerDigits == 4u64) { return PluralCategory.Few }
+  PluralCategory.Other
+}
+
+// ---- Rule Resolution & Dynamic Dispatchers ---------------------------------------------------
+
+fun resolveCardinalRule(language: &String): CardinalRuleId {
+  if (
+    language == "en" ||
+      language == "de" ||
+      language == "nl" ||
+      language == "sv" ||
+      language == "fi" ||
+      language == "et" ||
+      language == "gl" ||
+      language == "sw" ||
+      language == "ur" ||
+      language == "ast" ||
+      language == "fy"
+  ) {
+    return CardinalRuleId.En
+  }
+  if (
+    language == "no" ||
+      language == "nb" ||
+      language == "nn" ||
+      language == "el" ||
+      language == "bg" ||
+      language == "eu" ||
+      language == "af" ||
+      language == "sq" ||
+      language == "ta" ||
+      language == "te" ||
+      language == "ml" ||
+      language == "mr" ||
+      language == "lb"
+  ) {
+    return CardinalRuleId.OneN
+  }
+  if (language == "pa") { return CardinalRuleId.ZeroOneN }
+  if (language == "da") { return CardinalRuleId.Da }
+  if (language == "it" || language == "ca") { return CardinalRuleId.It }
+  if (language == "fr") { return CardinalRuleId.Fr }
+  if (language == "hy" || language == "ff" || language == "kab") { return CardinalRuleId.Hy }
+  if (language == "pt") { return CardinalRuleId.Pt }
+  if (language == "es") { return CardinalRuleId.Es }
+  if (language == "ru" || language == "uk") { return CardinalRuleId.Ru }
+  if (language == "be") { return CardinalRuleId.Be }
+  if (language == "pl") { return CardinalRuleId.Pl }
+  if (language == "cs" || language == "sk") { return CardinalRuleId.Cs }
+  if (language == "ar") { return CardinalRuleId.Ar }
+  if (language == "sl") { return CardinalRuleId.Sl }
+  if (language == "lt") { return CardinalRuleId.Lt }
+  if (language == "lv" || language == "prg") { return CardinalRuleId.Lv }
+  if (language == "he" || language == "iw") { return CardinalRuleId.He }
+  if (language == "cy") { return CardinalRuleId.Cy }
+  if (language == "ga") { return CardinalRuleId.Ga }
+  if (language == "ro" || language == "mo") { return CardinalRuleId.Ro }
+  if (language == "mk") { return CardinalRuleId.Mk }
+  CardinalRuleId.Other
+}
+
+fun resolveOrdinalRule(language: &String): OrdinalRuleId {
+  if (language == "en") { return OrdinalRuleId.En }
+  if (
+    language == "fr" ||
+      language == "ga" ||
+      language == "hy" ||
+      language == "lo" ||
+      language == "ms" ||
+      language == "mo" ||
+      language == "ro" ||
+      language == "tl" ||
+      language == "vi"
+  ) {
+    return OrdinalRuleId.Fr
+  }
+  if (language == "cy") { return OrdinalRuleId.Cy }
+  if (language == "hu") { return OrdinalRuleId.Hu }
+  if (language == "it" || language == "sc") { return OrdinalRuleId.It }
+  if (language == "scn") { return OrdinalRuleId.Scn }
+  if (language == "sv") { return OrdinalRuleId.Sv }
+  if (language == "uk") { return OrdinalRuleId.Uk }
+  if (language == "az") { return OrdinalRuleId.Az }
+  if (language == "ka") { return OrdinalRuleId.Ka }
+  if (language == "sq") { return OrdinalRuleId.Sq }
+  if (language == "ca") { return OrdinalRuleId.Ca }
+  OrdinalRuleId.Other
+}
+
+fun selectCardinal(language: &String, operands: &PluralOperands): PluralCategory =
+  when (resolveCardinalRule(language)) {
+    CardinalRuleId.Other -> cardinalOther(operands)
+    CardinalRuleId.En -> cardinalEn(operands)
+    CardinalRuleId.OneN -> cardinalOneN(operands)
+    CardinalRuleId.ZeroOneN -> cardinalZeroOneN(operands)
+    CardinalRuleId.Hy -> cardinalHy(operands)
+    CardinalRuleId.Da -> cardinalDa(operands)
+    CardinalRuleId.Fr -> cardinalFr(operands)
+    CardinalRuleId.Pt -> cardinalPt(operands)
+    CardinalRuleId.Es -> cardinalEs(operands)
+    CardinalRuleId.It -> cardinalIt(operands)
+    CardinalRuleId.Ru -> cardinalRu(operands)
+    CardinalRuleId.Be -> cardinalBe(operands)
+    CardinalRuleId.Pl -> cardinalPl(operands)
+    CardinalRuleId.Cs -> cardinalCs(operands)
+    CardinalRuleId.Ar -> cardinalAr(operands)
+    CardinalRuleId.Sl -> cardinalSl(operands)
+    CardinalRuleId.Lt -> cardinalLt(operands)
+    CardinalRuleId.Lv -> cardinalLv(operands)
+    CardinalRuleId.He -> cardinalHe(operands)
+    CardinalRuleId.Cy -> cardinalCy(operands)
+    CardinalRuleId.Ga -> cardinalGa(operands)
+    CardinalRuleId.Ro -> cardinalRo(operands)
+    CardinalRuleId.Mk -> cardinalMk(operands)
+  }
+
+fun selectOrdinal(language: &String, operands: &PluralOperands): PluralCategory =
+  when (resolveOrdinalRule(language)) {
+    OrdinalRuleId.Other -> ordinalOther(operands)
+    OrdinalRuleId.En -> ordinalEn(operands)
+    OrdinalRuleId.Fr -> ordinalFr(operands)
+    OrdinalRuleId.Cy -> ordinalCy(operands)
+    OrdinalRuleId.Hu -> ordinalHu(operands)
+    OrdinalRuleId.It -> ordinalIt(operands)
+    OrdinalRuleId.Scn -> ordinalScn(operands)
+    OrdinalRuleId.Sv -> ordinalSv(operands)
+    OrdinalRuleId.Uk -> ordinalUk(operands)
+    OrdinalRuleId.Az -> ordinalAz(operands)
+    OrdinalRuleId.Ka -> ordinalKa(operands)
+    OrdinalRuleId.Sq -> ordinalSq(operands)
+    OrdinalRuleId.Ca -> ordinalCa(operands)
+  }
+
+// ---- Formal Laws -----------------------------------------------------------------------------
+
+law cardinalEn_int_spec(value: U64):
+  (value == 1u64 && cardinalEn(pluralOperandsU64(value)) == PluralCategory.One) ||
+  (value != 1u64 && cardinalEn(pluralOperandsU64(value)) == PluralCategory.Other)
+  proof by lean:
+    intro value
+    have hpc : ∀ a b : PluralCategory, «Eq.eq$PluralCategory» a b = Except.ok (decide (a = b)) := by
+      intro a b; cases a <;> cases b <;> rfl
+    delta cardinalEn pluralOperandsU64
+    simp only [hpc, Bind.bind, Pure.pure, Except.bind, Except.pure, Except.ok.injEq]
+    by_cases hn : value = (1 : UInt64) <;> simp [hn]
+
+law cardinalAr_boundaries(value: U64):
+  (value == 0u64 && cardinalAr(pluralOperandsU64(value)) == PluralCategory.Zero) ||
+  (value == 1u64 && cardinalAr(pluralOperandsU64(value)) == PluralCategory.One) ||
+  (value == 2u64 && cardinalAr(pluralOperandsU64(value)) == PluralCategory.Two) ||
+  (
+    value >= 3u64 &&
+      value % 100u64 >= 3u64 &&
+      value % 100u64 <= 10u64 &&
+      cardinalAr(pluralOperandsU64(value)) == PluralCategory.Few
+  ) ||
+  (
+    value >= 11u64 &&
+      value % 100u64 >= 11u64 &&
+      value % 100u64 <= 99u64 &&
+      cardinalAr(pluralOperandsU64(value)) == PluralCategory.Many
+  ) ||
+  (
+    value >= 100u64 &&
+      value % 100u64 <= 2u64 &&
+      cardinalAr(pluralOperandsU64(value)) == PluralCategory.Other
+  )
+  proof by lean:
+    intro value
+    have hpc : ∀ a b : PluralCategory, «Eq.eq$PluralCategory» a b = Except.ok (decide (a = b)) := by
+      intro a b; cases a <;> cases b <;> rfl
+    delta cardinalAr pluralOperandsU64
+    simp only [hpc, Bind.bind, Pure.pure, Except.bind, Except.pure, Except.ok.injEq,
+      bne_iff_ne, beq_iff_eq, decide_eq_true_eq, ge_iff_le, gt_iff_lt,
+      UInt64.le_iff_toNat_le, UInt64.lt_iff_toNat_lt,
+      UInt64.eq_iff_toBitVec_eq, ← BitVec.toNat_inj, UInt64.toNat_toBitVec,
+      UInt64.toNat_mod, UInt64.reduceToNat]
+    by_cases h0 : value.toNat = 0
+    · simp [h0]
+    · by_cases h1 : value.toNat = 1
+      · simp [h1]
+      · by_cases h2 : value.toNat = 2
+        · simp [h2]
+        · by_cases hf : 3 ≤ value.toNat % 100 ∧ value.toNat % 100 ≤ 10
+          · have hge3 : 3 ≤ value.toNat := by omega
+            simp [h0, h1, h2, hf.1, hf.2, hge3]
+          · by_cases hm : 11 ≤ value.toNat % 100 ∧ value.toNat % 100 ≤ 99
+            · have hge11 : 11 ≤ value.toNat := by omega
+              have hnotle10 : ¬(value.toNat % 100 ≤ 10) := by omega
+              simp [h0, h1, h2, hm.1, hm.2, hge11, hnotle10]
+            · have hge100 : 100 ≤ value.toNat := by omega
+              have hle2 : value.toNat % 100 ≤ 2 := by omega
+              have hlt3 : ¬(3 ≤ value.toNat % 100) := by omega
+              have hlt11 : ¬(11 ≤ value.toNat % 100) := by omega
+              simp [h0, h1, h2, hge100, hle2, hlt3, hlt11]
+
+law cardinalRu_boundaries(value: U64):
+  cardinalRu(pluralOperandsU64(value)) != PluralCategory.Other &&
+  (
+    (value % 10u64 != 1u64 || value % 100u64 == 11u64) ||
+      cardinalRu(pluralOperandsU64(value)) == PluralCategory.One
+  ) &&
+  (
+    (
+      value % 10u64 < 2u64 ||
+        value % 10u64 > 4u64 ||
+        (value % 100u64 >= 12u64 && value % 100u64 <= 14u64)
+    ) ||
+      cardinalRu(pluralOperandsU64(value)) == PluralCategory.Few
+  ) &&
+  (
+    (value % 100u64 < 11u64 || value % 100u64 > 14u64) ||
+      cardinalRu(pluralOperandsU64(value)) == PluralCategory.Many
+  )
+  proof by lean:
+    intro value
+    have hEq : ∀ a b : UInt64, (a = b) ↔ (a.toNat = b.toNat) := fun a b => by
+      rw [UInt64.eq_iff_toBitVec_eq, ← BitVec.toNat_inj, UInt64.toNat_toBitVec, UInt64.toNat_toBitVec]
+    have hpc : ∀ a b : PluralCategory, «Eq.eq$PluralCategory» a b = Except.ok (decide (a = b)) := by
+      intro a b; cases a <;> cases b <;> rfl
+    delta cardinalRu pluralOperandsU64
+    simp only [hpc, Bind.bind, Pure.pure, Except.bind, Except.pure, Except.ok.injEq,
+      bne_iff_ne, beq_iff_eq, decide_eq_true_eq, ge_iff_le, gt_iff_lt,
+      UInt64.le_iff_toNat_le, UInt64.lt_iff_toNat_lt, hEq,
+      UInt64.toNat_mod, UInt64.reduceToNat]
+    by_cases h1 : value.toNat % 10 = 1 ∧ value.toNat % 100 ≠ 11
+    · have hlt2 : value.toNat % 10 < 2 := by omega
+      have hnt : value.toNat % 100 < 11 ∨ 14 < value.toNat % 100 := by omega
+      rcases hnt with ha | ha <;> simp [hEq, UInt64.toNat_mod, UInt64.reduceToNat, h1.1, h1.2, hlt2, ha]
+    · by_cases h2 : 2 ≤ value.toNat % 10 ∧ value.toNat % 10 ≤ 4 ∧ (value.toNat % 100 < 12 ∨ 14 < value.toNat % 100)
+      · have hne1 : value.toNat % 10 ≠ 1 := by omega
+        have hnt : value.toNat % 100 < 11 ∨ 14 < value.toNat % 100 := by omega
+        rcases h2.2.2 with ha | ha <;> rcases hnt with hc | hc <;> simp [hEq, UInt64.toNat_mod, UInt64.reduceToNat, hne1, h2.1, h2.2.1, ha, hc]
+      · have hmany : value.toNat % 10 = 0 ∨ (5 ≤ value.toNat % 10 ∧ value.toNat % 10 ≤ 9) ∨ (11 ≤ value.toNat % 100 ∧ value.toNat % 100 ≤ 14) := by omega
+        rcases hmany with ha | hb | hc
+        · have hne1 : value.toNat % 10 ≠ 1 := by omega
+          have hlt2 : value.toNat % 10 < 2 := by omega
+          have hnge2 : ¬(2 ≤ value.toNat % 10) := by omega
+          have hnt : value.toNat % 100 < 11 ∨ 14 < value.toNat % 100 := by omega
+          rcases hnt with hd | hd <;> simp [hEq, UInt64.toNat_mod, UInt64.reduceToNat, ha, hne1, hlt2, hnge2, hd]
+        · have hne1 : value.toNat % 10 ≠ 1 := by omega
+          have hgt4 : 4 < value.toNat % 10 := by omega
+          have hnle4 : ¬(value.toNat % 10 ≤ 4) := by omega
+          have hnt : value.toNat % 100 < 11 ∨ 14 < value.toNat % 100 := by omega
+          rcases hnt with hd | hd <;> simp [hEq, UInt64.toNat_mod, UInt64.reduceToNat, hb.1, hb.2, hne1, hgt4, hnle4, hd]
+        · have hteen : value.toNat % 100 = 11 ∨ (12 ≤ value.toNat % 100 ∧ value.toNat % 100 ≤ 14) := by omega
+          rcases hteen with h11 | h12
+          · have h10 : value.toNat % 10 = 1 := by omega
+            have hlt2 : value.toNat % 10 < 2 := by omega
+            have hnge2 : ¬(2 ≤ value.toNat % 10) := by omega
+            simp [hEq, UInt64.toNat_mod, UInt64.reduceToNat, h11, h10, hlt2, hnge2]
+          · have hne1 : value.toNat % 10 ≠ 1 := by omega
+            have hnlt12 : ¬(value.toNat % 100 < 12) := by omega
+            have hngt14 : ¬(14 < value.toNat % 100) := by omega
+            simp [hEq, UInt64.toNat_mod, UInt64.reduceToNat, hc.1, hc.2, h12.1, h12.2, hne1, hnlt12, hngt14]
+
+law cardinalPl_boundaries(value: U64):
+  cardinalPl(pluralOperandsU64(value)) != PluralCategory.Other &&
+  (value != 1u64 || cardinalPl(pluralOperandsU64(value)) == PluralCategory.One) &&
+  (
+    (
+      value == 1u64 ||
+        value % 10u64 < 2u64 ||
+        value % 10u64 > 4u64 ||
+        (value % 100u64 >= 12u64 && value % 100u64 <= 14u64)
+    ) ||
+      cardinalPl(pluralOperandsU64(value)) == PluralCategory.Few
+  ) &&
+  (
+    (
+      value == 1u64 ||
+        (
+          value % 10u64 >= 2u64 &&
+            value % 10u64 <= 4u64 &&
+            (value % 100u64 < 12u64 || value % 100u64 > 14u64)
+        )
+    ) ||
+      cardinalPl(pluralOperandsU64(value)) == PluralCategory.Many
+  )
+  proof by lean:
+    intro value
+    have hEq : ∀ a b : UInt64, (a = b) ↔ (a.toNat = b.toNat) := fun a b => by
+      rw [UInt64.eq_iff_toBitVec_eq, ← BitVec.toNat_inj, UInt64.toNat_toBitVec, UInt64.toNat_toBitVec]
+    have hpc : ∀ a b : PluralCategory, «Eq.eq$PluralCategory» a b = Except.ok (decide (a = b)) := by
+      intro a b; cases a <;> cases b <;> rfl
+    delta cardinalPl pluralOperandsU64
+    simp only [hpc, Bind.bind, Pure.pure, Except.bind, Except.pure, Except.ok.injEq,
+      bne_iff_ne, beq_iff_eq, decide_eq_true_eq, ge_iff_le, gt_iff_lt,
+      UInt64.le_iff_toNat_le, UInt64.lt_iff_toNat_lt, hEq,
+      UInt64.toNat_mod, UInt64.reduceToNat]
+    by_cases h1 : value.toNat = 1
+    · simp [hEq, UInt64.reduceToNat, h1]
+    · by_cases h2 : 2 ≤ value.toNat % 10 ∧ value.toNat % 10 ≤ 4 ∧ (value.toNat % 100 < 12 ∨ 14 < value.toNat % 100)
+      · rcases h2.2.2 with ha | ha <;> simp [hEq, UInt64.toNat_mod, UInt64.reduceToNat, h1, h2.1, h2.2.1, ha]
+      · have hmany : value.toNat % 10 ≤ 1 ∨ (5 ≤ value.toNat % 10 ∧ value.toNat % 10 ≤ 9) ∨ (12 ≤ value.toNat % 100 ∧ value.toNat % 100 ≤ 14) := by omega
+        rcases hmany with ha | hb | hc
+        · have hlt2 : value.toNat % 10 < 2 := by omega
+          have hnge2 : ¬(2 ≤ value.toNat % 10) := by omega
+          simp [hEq, UInt64.toNat_mod, UInt64.reduceToNat, h1, ha, hlt2, hnge2]
+        · have hgt4 : 4 < value.toNat % 10 := by omega
+          have hnle4 : ¬(value.toNat % 10 ≤ 4) := by omega
+          simp [hEq, UInt64.toNat_mod, UInt64.reduceToNat, h1, hb.1, hb.2, hgt4, hnle4]
+        · have hnlt12 : ¬(value.toNat % 100 < 12) := by omega
+          have hngt14 : ¬(14 < value.toNat % 100) := by omega
+          simp [hEq, UInt64.toNat_mod, UInt64.reduceToNat, h1, hc.1, hc.2, hnlt12, hngt14]
+
+law ordinalEn_teens_other(value: U64):
+  (value % 100u64 < 11u64 || value % 100u64 > 13u64) ||
+  ordinalEn(pluralOperandsU64(value)) == PluralCategory.Other
+  proof by lean:
+    intro value
+    have hEq : ∀ a b : UInt64, (a = b) ↔ (a.toNat = b.toNat) := fun a b => by
+      rw [UInt64.eq_iff_toBitVec_eq, ← BitVec.toNat_inj, UInt64.toNat_toBitVec, UInt64.toNat_toBitVec]
+    have hpc : ∀ a b : PluralCategory, «Eq.eq$PluralCategory» a b = Except.ok (decide (a = b)) := by
+      intro a b; cases a <;> cases b <;> rfl
+    delta ordinalEn pluralOperandsU64
+    simp only [hpc, Bind.bind, Pure.pure, Except.bind, Except.pure, Except.ok.injEq,
+      bne_iff_ne, beq_iff_eq, decide_eq_true_eq, ge_iff_le, gt_iff_lt,
+      UInt64.le_iff_toNat_le, UInt64.lt_iff_toNat_lt, hEq,
+      UInt64.toNat_mod, UInt64.reduceToNat]
+    by_cases h11 : value.toNat % 100 < 11
+    · simp [h11]
+    · by_cases h13 : 13 < value.toNat % 100
+      · simp [h11, h13]
+      · have hrange : value.toNat % 100 = 11 ∨ value.toNat % 100 = 12 ∨ value.toNat % 100 = 13 := by omega
+        rcases hrange with ha | hb | hc
+        · have h10 : value.toNat % 10 = 1 := by omega
+          simp [hEq, UInt64.toNat_mod, UInt64.reduceToNat, h11, h13, ha, h10]
+        · have h10 : value.toNat % 10 = 2 := by omega
+          simp [hEq, UInt64.toNat_mod, UInt64.reduceToNat, h11, h13, hb, h10]
+        · have h10 : value.toNat % 10 = 3 := by omega
+          simp [hEq, UInt64.toNat_mod, UInt64.reduceToNat, h11, h13, hc, h10]
+
+law pluralOperandsI64_min_safe(value: I64):
+  pluralOperandsI64(value).fractionDigitCount == 0u8 &&
+  pluralOperandsI64(value).fractionDigitCountWithoutTrailingZeros == 0u8 &&
+  pluralOperandsI64(value).fractionDigits == 0u64 &&
+  pluralOperandsI64(value).fractionDigitsWithoutTrailingZeros == 0u64 &&
+  pluralOperandsI64(value).compactDecimalExponent == 0u8 &&
+  (value >= 0i64 || pluralOperandsI64(value).integerDigits > 0u64) &&
+  pluralOperandsI64(-9223372036854775807i64 -% 1i64).integerDigits == 9223372036854775808u64
+  proof by lean:
+    intro value
+    delta pluralOperandsI64 I64.uabs
+    simp only [Bind.bind, Pure.pure, Except.bind, Except.pure, Except.ok.injEq]
+    by_cases h : BitVec.sle (0#64) value = true
+    · simp only [h, ↓reduceIte]
+      rfl
+    · have hne : value ≠ 0#64 := by
+        intro heq
+        subst heq
+        exact h rfl
+      have hslt : value.slt 0 = true := by
+        cases h1 : value.slt 0
+        · exfalso
+          have hnotlt : ¬(value.toInt < 0) := by
+            intro hlt
+            have : value.slt 0 = true := (BitVec.slt_iff_toInt_lt (x := value) (y := 0)).mpr hlt
+            rw [h1] at this
+            cases this
+          have h0 : 0 ≤ value.toInt := by omega
+          have : BitVec.sle (0#64) value = true := (BitVec.sle_iff_toInt_le (x := 0#64) (y := value)).mpr h0
+          exact h this
+        · rfl
+      have hpos : (0 : UInt64) < UInt64.ofBitVec (-value) := by
+        rw [UInt64.lt_iff_toNat_lt]
+        change (0 : Nat) < (-value).toNat
+        rw [BitVec.toNat_neg]
+        have hlt : value.toNat < 2 ^ 64 := value.isLt
+        have hnz : value.toNat ≠ 0 := by
+          intro hz
+          exact hne (BitVec.eq_of_toNat_eq hz)
+        omega
+      simp only [h, ↓reduceIte, hslt, gt_iff_lt, UInt64.ofBitVec] at hpos ⊢
+      simp only [decide_eq_true hpos, Bool.false_eq_true, ↓reduceIte]
+      rfl
+
+law pluralOperandsU64_spec(value: U64):
+  pluralOperandsU64(value).integerDigits == value &&
+  pluralOperandsU64(value).fractionDigitCount == 0u8 &&
+  pluralOperandsU64(value).fractionDigitCountWithoutTrailingZeros == 0u8 &&
+  pluralOperandsU64(value).fractionDigits == 0u64 &&
+  pluralOperandsU64(value).fractionDigitsWithoutTrailingZeros == 0u64 &&
+  pluralOperandsU64(value).compactDecimalExponent == 0u8
+  proof by simp
+
+law pluralOperandsI64_sign_symmetry(value: I64):
+  value == (-9223372036854775807i64 -% 1i64) ||
+  pluralOperandsI64(value) == pluralOperandsI64(-value)
+  proof by lean:
+    intro value
+    by_cases hmin : value = BitVec.intMin 64
+    · subst hmin
+      rfl
+    · have hmin_ne : (value == (9223372036854775809#64 - 1#64)) = false := by
+        have hval : (9223372036854775809#64 - 1#64 : BitVec 64) = BitVec.intMin 64 := rfl
+        rw [hval]
+        exact beq_false_of_ne hmin
+      have hintMin : (BitVec.intMin 64).toInt = -(2 ^ 63 : Int) := rfl
+      have h0i : (0 : BitVec 64).toInt = 0 := rfl
+      have hlt_min : value.toInt ≠ -(2 ^ 63 : Int) := by
+        intro heq
+        apply hmin
+        apply BitVec.eq_of_toInt_eq
+        rw [hintMin]
+        exact heq
+      have hge := value.le_toInt
+      have hle := value.toInt_lt
+      have hssub : BitVec.ssubOverflow (0#64) value = false := by
+        delta BitVec.ssubOverflow
+        simp only [Bool.or_eq_false_iff, decide_eq_false_iff_not]
+        have h0 : (0#64).toInt = 0 := rfl
+        omega
+      have huabs : I64.uabs value = I64.uabs (0#64 - value) := by
+        have hsub0 : (0#64 - value) = -value := BitVec.zero_sub value
+        rw [hsub0]
+        delta I64.uabs
+        have hneg_toInt : (-value).toInt = -value.toInt := by
+          rw [BitVec.toInt_neg_of_ne_intMin hmin]
+        by_cases h0 : value = 0#64
+        · subst h0; rfl
+        · have hnz : value.toInt ≠ 0 := by
+            intro hz
+            apply h0
+            apply BitVec.eq_of_toInt_eq
+            exact hz
+          by_cases hneg : value.toInt < 0
+          · have h1 : value.slt 0 = true := (BitVec.slt_iff_toInt_lt (x := value) (y := 0)).mpr (by omega)
+            have h2 : (-value).slt 0 = false := by
+              cases hc : (-value).slt 0
+              · rfl
+              · exfalso
+                have := (BitVec.slt_iff_toInt_lt (x := -value) (y := 0)).mp hc
+                omega
+            simp only [h1, h2, ↓reduceIte, Bool.false_eq_true]
+          · have h1 : value.slt 0 = false := by
+              cases hc : value.slt 0
+              · rfl
+              · exfalso
+                have := (BitVec.slt_iff_toInt_lt (x := value) (y := 0)).mp hc
+                omega
+            have h2 : (-value).slt 0 = true := (BitVec.slt_iff_toInt_lt (x := -value) (y := 0)).mpr (by omega)
+            simp only [h1, h2, ↓reduceIte, Bool.false_eq_true, BitVec.neg_neg]
+      delta pluralOperandsI64 «Eq.eq$PluralOperands» I64.subC
+      simp only [hmin_ne, Bool.false_eq_true, ↓reduceIte, hssub,
+        Bind.bind, Except.bind, Pure.pure, Except.pure, huabs, beq_self_eq_true]
+
+law pluralOperandsI64_nonneg_eq_u64(value: I64):
+  value < 0i64 || pluralOperandsI64(value) == pluralOperandsU64(value.truncU64())
+  proof by lean:
+    intro value
+    cases hneg : BitVec.slt value (0#64)
+    · have hneg0 : value.slt 0 = false := hneg
+      delta pluralOperandsI64 pluralOperandsU64 I64.uabs «Eq.eq$PluralOperands»
+      simp only [hneg0, Bool.false_eq_true, ↓reduceIte,
+        Bind.bind, Except.bind, Pure.pure, Except.pure, beq_self_eq_true]
+    · simp only [↓reduceIte]
+      rfl
+
+law pluralOperandsDecimal_scale_zero(integerPart: I64, fractionalDigits: U64):
+  pluralOperandsDecimal(integerPart, fractionalDigits, 0u8) == pluralOperandsI64(integerPart)
+  proof by lean:
+    intro integerPart fractionalDigits
+    delta pluralOperandsDecimal pluralOperandsI64 «Eq.eq$PluralOperands»
+    simp only [Bind.bind, Except.bind, Pure.pure, Except.pure, beq_self_eq_true, ↓reduceIte]
+
+law pluralOperandsDecimal_zero_frac(integerPart: I64, scale: U8):
+  pluralOperandsDecimal(integerPart, 0u64, scale).integerDigits ==
+  pluralOperandsI64(integerPart).integerDigits &&
+  pluralOperandsDecimal(integerPart, 0u64, scale).fractionDigitCount <= MAX_DECIMAL_SCALE &&
+  pluralOperandsDecimal(integerPart, 0u64, scale).fractionDigitCountWithoutTrailingZeros == 0u8 &&
+  pluralOperandsDecimal(integerPart, 0u64, scale).fractionDigits == 0u64 &&
+  pluralOperandsDecimal(integerPart, 0u64, scale).fractionDigitsWithoutTrailingZeros == 0u64 &&
+  pluralOperandsDecimal(integerPart, 0u64, scale).compactDecimalExponent == 0u8
+  proof by lean:
+    intro integerPart scale
+    have hite : ∀ {c : Prop} [Decidable c] {a b : UInt64}, a ≠ 0 → b ≠ 0 → (if c then a else b) ≠ 0 := by
+      intro c _ a b ha hb; by_cases hc : c <;> simp only [hc, ↓reduceIte, ha, hb, ne_eq, not_false_eq_true]
+    have hpow_nz : ∀ s : UInt8, pow10U64 s ≠ 0 := by
+      intro s
+      delta pow10U64
+      repeat (apply hite; · decide)
+      decide
+    have hmod0 : ∀ p : UInt64, (0 : UInt64) % p = 0 := by
+      intro p
+      rw [UInt64.eq_iff_toBitVec_eq, ← BitVec.toNat_inj, UInt64.toNat_toBitVec,
+        UInt64.toNat_toBitVec, UInt64.toNat_mod]
+      exact Nat.zero_mod p.toNat
+    by_cases hs : scale = 0
+    · subst hs
+      delta pluralOperandsDecimal pluralOperandsI64 MAX_DECIMAL_SCALE
+      simp only [Bind.bind, Except.bind, Pure.pure, Except.pure, beq_self_eq_true, ↓reduceIte]
+      rfl
+    · have hne : (scale == (0 : UInt8)) = false := beq_false_of_ne hs
+      have hv_le : (if decide (scale > MAX_DECIMAL_SCALE) = true then MAX_DECIMAL_SCALE else scale) ≤ MAX_DECIMAL_SCALE := by
+        unfold MAX_DECIMAL_SCALE
+        by_cases hg : scale > 18
+        · simp only [decide_eq_true hg, ↓reduceIte]; decide
+        · simp only [decide_eq_false hg, Bool.false_eq_true, ↓reduceIte]
+          rw [UInt8.le_iff_toNat_le]
+          rw [gt_iff_lt, UInt8.lt_iff_toNat_lt] at hg
+          omega
+      have hnz := hpow_nz (if decide (scale > MAX_DECIMAL_SCALE) = true then MAX_DECIMAL_SCALE else scale)
+      have hrem_ok : U64.remC (0 : UInt64) (pow10U64 (if decide (scale > MAX_DECIMAL_SCALE) = true then MAX_DECIMAL_SCALE else scale)) = Except.ok 0 := by
+        delta U64.remC
+        simp only [hnz, ↓reduceIte, hmod0]
+      delta pluralOperandsDecimal pluralOperandsI64
+      simp only [hne, Bool.false_eq_true, ↓reduceIte, hrem_ok,
+        Bind.bind, Except.bind, Pure.pure, Except.pure,
+        beq_self_eq_true, decide_eq_true hv_le]
+
+law cardinalOther_always_other(operands: PluralOperands):
+  cardinalOther(operands) == PluralCategory.Other
+  proof by lean:
+    intro operands
+    rfl
+
+law ordinalOther_always_other(operands: PluralOperands):
+  ordinalOther(operands) == PluralCategory.Other
+  proof by lean:
+    intro operands
+    rfl
+
+law cardinalEn_exact_iff(operands: PluralOperands):
+  (cardinalEn(operands) == PluralCategory.One) ==
+  (
+    operands.integerDigits == 1u64 &&
+      operands.fractionDigitCount == 0u8 &&
+      operands.compactDecimalExponent == 0u8
+  ) &&
+  (cardinalEn(operands) == PluralCategory.One || cardinalEn(operands) == PluralCategory.Other)
+  proof by lean:
+    intro operands
+    have hpc : ∀ a b : PluralCategory, «Eq.eq$PluralCategory» a b = Except.ok (decide (a = b)) := by
+      intro a b; cases a <;> cases b <;> rfl
+    delta cardinalEn
+    cases hi : (operands.integerDigits == (1 : UInt64)) <;>
+      cases hv : (operands.fractionDigitCount == (0 : UInt8)) <;>
+      cases hc : (operands.compactDecimalExponent == (0 : UInt8)) <;>
+      simp only [hpc, Bind.bind, Except.bind, Pure.pure, Except.pure,
+        Bool.false_eq_true, ↓reduceIte] <;> rfl
+
+law cardinalFr_boundaries(value: U64):
+  ((value != 0u64 && value != 1u64) || cardinalFr(pluralOperandsU64(value)) == PluralCategory.One) &&
+  (
+    (value == 0u64 || value % 1_000_000u64 != 0u64) ||
+      cardinalFr(pluralOperandsU64(value)) == PluralCategory.Many
+  ) &&
+  (
+    (value <= 1u64 || value % 1_000_000u64 == 0u64) ||
+      cardinalFr(pluralOperandsU64(value)) == PluralCategory.Other
+  )
+  proof by lean:
+    intro value
+    have hEq : ∀ a b : UInt64, (a = b) ↔ (a.toNat = b.toNat) := fun a b => by
+      rw [UInt64.eq_iff_toBitVec_eq, ← BitVec.toNat_inj, UInt64.toNat_toBitVec, UInt64.toNat_toBitVec]
+    have hpc : ∀ a b : PluralCategory, «Eq.eq$PluralCategory» a b = Except.ok (decide (a = b)) := by
+      intro a b; cases a <;> cases b <;> rfl
+    delta cardinalFr pluralOperandsU64
+    simp only [hpc, Bind.bind, Pure.pure, Except.bind, Except.pure, Except.ok.injEq,
+      bne_iff_ne, beq_iff_eq, decide_eq_true_eq, ge_iff_le, gt_iff_lt,
+      UInt64.le_iff_toNat_le, UInt64.lt_iff_toNat_lt, hEq,
+      UInt64.toNat_mod, UInt64.reduceToNat]
+    by_cases h0 : value.toNat = 0
+    · simp [hEq, UInt64.toNat_mod, UInt64.reduceToNat, h0]
+    · by_cases h1 : value.toNat = 1
+      · simp [hEq, UInt64.toNat_mod, UInt64.reduceToNat, h1]
+      · by_cases hm : value.toNat % 1000000 = 0
+        · simp [hEq, UInt64.toNat_mod, UInt64.reduceToNat, h0, h1, hm]
+        · have hgt1 : ¬(value.toNat ≤ 1) := by omega
+          simp [hEq, UInt64.toNat_mod, UInt64.reduceToNat, h0, h1, hm, hgt1]
+
+law cardinalRu_pl_decimal_other(operands: PluralOperands):
+  operands.fractionDigitCount == 0u8 ||
+  (cardinalRu(operands) == PluralCategory.Other && cardinalPl(operands) == PluralCategory.Other)
+  proof by lean:
+    intro operands
+    have hpc : ∀ a b : PluralCategory, «Eq.eq$PluralCategory» a b = Except.ok (decide (a = b)) := by
+      intro a b; cases a <;> cases b <;> rfl
+    cases hv : (operands.fractionDigitCount == (0 : UInt8))
+    · have hne : (operands.fractionDigitCount != (0 : UInt8)) = true := by
+        delta bne
+        rw [hv]; rfl
+      delta cardinalRu cardinalPl
+      simp only [hne, Bool.false_eq_true, ↓reduceIte, hpc,
+        Bind.bind, Except.bind, Pure.pure, Except.pure]
+      rfl
+    · simp only [↓reduceIte]
+      rfl
+
+law cardinalCs_boundaries(operands: PluralOperands):
+  (operands.fractionDigitCount == 0u8 || cardinalCs(operands) == PluralCategory.Many) &&
+  (
+    operands.fractionDigitCount != 0u8 ||
+      operands.integerDigits != 1u64 ||
+      cardinalCs(operands) == PluralCategory.One
+  ) &&
+  (
+    operands.fractionDigitCount != 0u8 ||
+      operands.integerDigits < 2u64 ||
+      operands.integerDigits > 4u64 ||
+      cardinalCs(operands) == PluralCategory.Few
+  ) &&
+  (
+    operands.fractionDigitCount != 0u8 ||
+      (operands.integerDigits >= 1u64 && operands.integerDigits <= 4u64) ||
+      cardinalCs(operands) == PluralCategory.Other
+  )
+  proof by lean:
+    intro operands
+    have hEq : ∀ a b : UInt64, (a = b) ↔ (a.toNat = b.toNat) := fun a b => by
+      rw [UInt64.eq_iff_toBitVec_eq, ← BitVec.toNat_inj, UInt64.toNat_toBitVec, UInt64.toNat_toBitVec]
+    have hpc : ∀ a b : PluralCategory, «Eq.eq$PluralCategory» a b = Except.ok (decide (a = b)) := by
+      intro a b; cases a <;> cases b <;> rfl
+    delta cardinalCs
+    cases hv : (operands.fractionDigitCount == (0 : UInt8))
+    · have hne : (operands.fractionDigitCount != (0 : UInt8)) = true := by delta bne; rw [hv]; rfl
+      simp only [hne, Bool.false_eq_true, ↓reduceIte, hpc,
+        Bind.bind, Except.bind, Pure.pure, Except.pure]
+      rfl
+    · have hne : (operands.fractionDigitCount != (0 : UInt8)) = false := by delta bne; rw [hv]; rfl
+      simp only [hne, hpc, Bind.bind, Pure.pure, Except.bind, Except.pure, Except.ok.injEq,
+        bne_iff_ne, beq_iff_eq, decide_eq_true_eq, ge_iff_le, gt_iff_lt,
+        UInt64.le_iff_toNat_le, UInt64.lt_iff_toNat_lt, hEq, UInt64.reduceToNat,
+        Bool.false_eq_true, ↓reduceIte]
+      by_cases h1 : operands.integerDigits.toNat = 1
+      · simp [hEq, UInt64.reduceToNat, h1]
+      · by_cases hfew : 2 ≤ operands.integerDigits.toNat ∧ operands.integerDigits.toNat ≤ 4
+        · have hge1 : 1 ≤ operands.integerDigits.toNat := by omega
+          simp [hEq, UInt64.reduceToNat, h1, hfew.1, hfew.2, hge1]
+        · have hoth : operands.integerDigits.toNat = 0 ∨ 5 ≤ operands.integerDigits.toNat := by omega
+          rcases hoth with h0 | h5
+          · simp [hEq, UInt64.reduceToNat, h0]
+          · have hgt4 : 4 < operands.integerDigits.toNat := by omega
+            have hnle4 : ¬(operands.integerDigits.toNat ≤ 4) := by omega
+            simp [hEq, UInt64.reduceToNat, h1, hgt4, hnle4]
+
+law ordinalEn_full_spec(value: U64):
+  (
+    (value % 10u64 != 1u64 || value % 100u64 == 11u64) ||
+      ordinalEn(pluralOperandsU64(value)) == PluralCategory.One
+  ) &&
+  (
+    (value % 10u64 != 2u64 || value % 100u64 == 12u64) ||
+      ordinalEn(pluralOperandsU64(value)) == PluralCategory.Two
+  ) &&
+  (
+    (value % 10u64 != 3u64 || value % 100u64 == 13u64) ||
+      ordinalEn(pluralOperandsU64(value)) == PluralCategory.Few
+  ) &&
+  (
+    (
+      (value % 10u64 == 1u64 && value % 100u64 != 11u64) ||
+        (value % 10u64 == 2u64 && value % 100u64 != 12u64) ||
+        (value % 10u64 == 3u64 && value % 100u64 != 13u64)
+    ) ||
+      ordinalEn(pluralOperandsU64(value)) == PluralCategory.Other
+  )
+  proof by lean:
+    intro value
+    have hEq : ∀ a b : UInt64, (a = b) ↔ (a.toNat = b.toNat) := fun a b => by
+      rw [UInt64.eq_iff_toBitVec_eq, ← BitVec.toNat_inj, UInt64.toNat_toBitVec, UInt64.toNat_toBitVec]
+    have hpc : ∀ a b : PluralCategory, «Eq.eq$PluralCategory» a b = Except.ok (decide (a = b)) := by
+      intro a b; cases a <;> cases b <;> rfl
+    delta ordinalEn pluralOperandsU64
+    simp only [hpc, Bind.bind, Pure.pure, Except.bind, Except.pure, Except.ok.injEq,
+      bne_iff_ne, beq_iff_eq, decide_eq_true_eq, ge_iff_le, gt_iff_lt,
+      UInt64.le_iff_toNat_le, UInt64.lt_iff_toNat_lt, hEq,
+      UInt64.toNat_mod, UInt64.reduceToNat]
+    by_cases h1 : value.toNat % 10 = 1 ∧ value.toNat % 100 ≠ 11
+    · have hne2 : value.toNat % 10 ≠ 2 := by omega
+      have hne3 : value.toNat % 10 ≠ 3 := by omega
+      simp [hEq, UInt64.toNat_mod, UInt64.reduceToNat, h1.1, h1.2, hne2, hne3]
+    · by_cases h2 : value.toNat % 10 = 2 ∧ value.toNat % 100 ≠ 12
+      · have hne1 : value.toNat % 10 ≠ 1 := by omega
+        have hne3 : value.toNat % 10 ≠ 3 := by omega
+        simp [hEq, UInt64.toNat_mod, UInt64.reduceToNat, h2.1, h2.2, hne1, hne3]
+      · by_cases h3 : value.toNat % 10 = 3 ∧ value.toNat % 100 ≠ 13
+        · have hne1 : value.toNat % 10 ≠ 1 := by omega
+          have hne2 : value.toNat % 10 ≠ 2 := by omega
+          simp [hEq, UInt64.toNat_mod, UInt64.reduceToNat, h3.1, h3.2, hne1, hne2]
+        · have hdisj : value.toNat % 100 = 11 ∨ value.toNat % 100 = 12 ∨ value.toNat % 100 = 13 ∨
+            (value.toNat % 10 ≠ 1 ∧ value.toNat % 10 ≠ 2 ∧ value.toNat % 10 ≠ 3) := by omega
+          rcases hdisj with h11 | h12 | h13 | hrest
+          · have h10 : value.toNat % 10 = 1 := by omega
+            have hne2 : value.toNat % 10 ≠ 2 := by omega
+            have hne3 : value.toNat % 10 ≠ 3 := by omega
+            simp [hEq, UInt64.toNat_mod, UInt64.reduceToNat, h11, h10, hne2, hne3]
+          · have h10 : value.toNat % 10 = 2 := by omega
+            have hne1 : value.toNat % 10 ≠ 1 := by omega
+            have hne3 : value.toNat % 10 ≠ 3 := by omega
+            simp [hEq, UInt64.toNat_mod, UInt64.reduceToNat, h12, h10, hne1, hne3]
+          · have h10 : value.toNat % 10 = 3 := by omega
+            have hne1 : value.toNat % 10 ≠ 1 := by omega
+            have hne2 : value.toNat % 10 ≠ 2 := by omega
+            simp [hEq, UInt64.toNat_mod, UInt64.reduceToNat, h13, h10, hne1, hne2]
+          · simp [hEq, UInt64.toNat_mod, UInt64.reduceToNat, hrest.1, hrest.2.1, hrest.2.2]
+
+law ordinalFr_exact_iff(operands: PluralOperands):
+  (ordinalFr(operands) == PluralCategory.One) ==
+  (operands.fractionDigitsWithoutTrailingZeros == 0u64 && operands.integerDigits == 1u64) &&
+  (ordinalFr(operands) == PluralCategory.One || ordinalFr(operands) == PluralCategory.Other)
+  proof by lean:
+    intro operands
+    have hpc : ∀ a b : PluralCategory, «Eq.eq$PluralCategory» a b = Except.ok (decide (a = b)) := by
+      intro a b; cases a <;> cases b <;> rfl
+    delta ordinalFr
+    cases ht : (operands.fractionDigitsWithoutTrailingZeros == (0 : UInt64)) <;>
+      cases hi : (operands.integerDigits == (1 : UInt64)) <;>
+      simp only [hpc, Bind.bind, Except.bind, Pure.pure, Except.pure,
+        Bool.false_eq_true, ↓reduceIte] <;> rfl

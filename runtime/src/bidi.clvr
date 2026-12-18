@@ -1,0 +1,367 @@
+package i18n
+
+import std.strings.StringBuilder
+
+// Unicode Bidi Isolate code points (UAX #9):
+//   LRI = U+2066 (UTF-8: 0xE2 0x81 0xA6)
+//   RLI = U+2067 (UTF-8: 0xE2 0x81 0xA7)
+//   FSI = U+2068 (UTF-8: 0xE2 0x81 0xA8)
+//   PDI = U+2069 (UTF-8: 0xE2 0x81 0xA9)
+const LRI_CP: U32 = 0x2066u32
+const RLI_CP: U32 = 0x2067u32
+const FSI_CP: U32 = 0x2068u32
+const PDI_CP: U32 = 0x2069u32
+
+const ISOLATE_UTF8_LEN: U64 = 3u64
+const ISOLATE_PAIR_UTF8_LEN: U64 = 6u64
+
+const FSI_B0: U8 = 0xE2u8
+const FSI_B1: U8 = 0x81u8
+const FSI_B2: U8 = 0xA8u8
+
+const PDI_B0: U8 = 0xE2u8
+const PDI_B1: U8 = 0x81u8
+const PDI_B2: U8 = 0xA9u8
+
+const LRI_B0: U8 = 0xE2u8
+const LRI_B1: U8 = 0x81u8
+const LRI_B2: U8 = 0xA6u8
+
+const RLI_B0: U8 = 0xE2u8
+const RLI_B1: U8 = 0x81u8
+const RLI_B2: U8 = 0xA7u8
+
+internal fun bidiUtf8Byte0(codepoint: U32): U8 = 0xE0u8 | (codepoint >> 12).truncU8()
+
+internal fun bidiUtf8Byte1(codepoint: U32): U8 = 0x80u8 | ((codepoint >> 6) & 0x3Fu32).truncU8()
+
+internal fun bidiUtf8Byte2(codepoint: U32): U8 = 0x80u8 | (codepoint & 0x3Fu32).truncU8()
+
+internal fun isValid3ByteUtf8(byte0: U8, byte1: U8, byte2: U8): Bool =
+  byte0 >= 0xE0u8 &&
+  byte0 <= 0xEFu8 &&
+  byte1 >= 0x80u8 &&
+  byte1 <= 0xBFu8 &&
+  byte2 >= 0x80u8 &&
+  byte2 <= 0xBFu8 &&
+  (byte0 != 0xE0u8 || byte1 >= 0xA0u8) &&
+  (byte0 != 0xEDu8 || byte1 <= 0x9Fu8)
+
+internal fun isolatedByteLen(innerLength: U64): U64 = innerLength +% ISOLATE_PAIR_UTF8_LEN
+
+internal fun isIsolateInitiator(codepoint: U32): Bool =
+  codepoint == LRI_CP || codepoint == RLI_CP || codepoint == FSI_CP
+
+internal fun isIsolateTerminator(codepoint: U32): Bool = codepoint == PDI_CP
+
+internal fun bidiIsolateDelta(codepoint: U32): I8 =
+  if (isIsolateInitiator(codepoint)) {
+    1i8
+  } else if (isIsolateTerminator(codepoint)) {
+    -1i8
+  } else {
+    0i8
+  }
+
+internal fun bidiStepDepth(depth: I8, codepoint: U32): I8 = depth +% bidiIsolateDelta(codepoint)
+
+internal fun bidiPairBalanced(openCodepoint: U32, closeCodepoint: U32): Bool {
+  val middleDepth = bidiStepDepth(0i8, openCodepoint)
+  val finalDepth = bidiStepDepth(middleDepth, closeCodepoint)
+  middleDepth > 0i8 && finalDepth == 0i8
+}
+
+impl StringBuilder {
+  fun addFsi(&mut this) { addChar(FSI_CP) }
+
+  fun addPdi(&mut this) { addChar(PDI_CP) }
+
+  fun addLri(&mut this) { addChar(LRI_CP) }
+
+  fun addRli(&mut this) { addChar(RLI_CP) }
+
+  fun isolated(&mut this, body: (&mut StringBuilder).() -> Unit) {
+    addFsi()
+    body(this)
+    addPdi()
+  }
+
+  fun isolatedDir(&mut this, direction: TextDirection, body: (&mut StringBuilder).() -> Unit) {
+    when (direction) {
+      TextDirection.Ltr -> addLri()
+      TextDirection.Rtl -> addRli()
+    }
+    body(this)
+    addPdi()
+  }
+
+  fun addIsolated(&mut this, text: &String) {
+    isolated { add(text) }
+  }
+
+  fun addIsolatedI64(&mut this, value: I64) {
+    isolated { addI64(value) }
+  }
+
+  fun addIsolatedU64(&mut this, value: U64) {
+    isolated { addU64(value) }
+  }
+}
+
+fun appendFsi(builder: &mut StringBuilder) { builder.addFsi() }
+
+fun appendPdi(builder: &mut StringBuilder) { builder.addPdi() }
+
+fun appendLri(builder: &mut StringBuilder) { builder.addLri() }
+
+fun appendRli(builder: &mut StringBuilder) { builder.addRli() }
+
+fun appendIsolated(builder: &mut StringBuilder, text: &String) { builder.addIsolated(text) }
+
+fun appendIsolatedI64(builder: &mut StringBuilder, value: I64) { builder.addIsolatedI64(value) }
+
+fun appendIsolatedU64(builder: &mut StringBuilder, value: U64) { builder.addIsolatedU64(value) }
+
+fun isolate(text: &String): String = buildString { addIsolated(text) }
+
+fun isolateDir(text: &String, direction: TextDirection): String = buildString {
+  isolatedDir(direction) { add(text) }
+}
+
+law bidi_fsi_utf8_exact():
+  bidiUtf8Byte0(FSI_CP) == FSI_B0 &&
+  bidiUtf8Byte1(FSI_CP) == FSI_B1 &&
+  bidiUtf8Byte2(FSI_CP) == FSI_B2 &&
+  isValid3ByteUtf8(FSI_B0, FSI_B1, FSI_B2)
+  proof by bv
+
+law bidi_pdi_utf8_exact():
+  bidiUtf8Byte0(PDI_CP) == PDI_B0 &&
+  bidiUtf8Byte1(PDI_CP) == PDI_B1 &&
+  bidiUtf8Byte2(PDI_CP) == PDI_B2 &&
+  isValid3ByteUtf8(PDI_B0, PDI_B1, PDI_B2)
+  proof by bv
+
+law bidi_lri_rli_utf8_exact():
+  bidiUtf8Byte0(LRI_CP) == LRI_B0 &&
+  bidiUtf8Byte1(LRI_CP) == LRI_B1 &&
+  bidiUtf8Byte2(LRI_CP) == LRI_B2 &&
+  isValid3ByteUtf8(LRI_B0, LRI_B1, LRI_B2) &&
+  bidiUtf8Byte0(RLI_CP) == RLI_B0 &&
+  bidiUtf8Byte1(RLI_CP) == RLI_B1 &&
+  bidiUtf8Byte2(RLI_CP) == RLI_B2 &&
+  isValid3ByteUtf8(RLI_B0, RLI_B1, RLI_B2)
+  proof by bv
+
+law bidi_isolated_len_adds_six(length: U64):
+  length > 0xFFFFFFFFFFFFFFF9u64 || isolatedByteLen(length) == length + 6u64
+  proof by bv
+
+law bidi_codepoints_pairwise_distinct():
+  LRI_CP != RLI_CP &&
+  LRI_CP != FSI_CP &&
+  LRI_CP != PDI_CP &&
+  RLI_CP != FSI_CP &&
+  RLI_CP != PDI_CP &&
+  FSI_CP != PDI_CP &&
+  (LRI_B0 != RLI_B0 || LRI_B1 != RLI_B1 || LRI_B2 != RLI_B2) &&
+  (LRI_B0 != FSI_B0 || LRI_B1 != FSI_B1 || LRI_B2 != FSI_B2) &&
+  (LRI_B0 != PDI_B0 || LRI_B1 != PDI_B1 || LRI_B2 != PDI_B2) &&
+  (RLI_B0 != FSI_B0 || RLI_B1 != FSI_B1 || RLI_B2 != FSI_B2) &&
+  (RLI_B0 != PDI_B0 || RLI_B1 != PDI_B1 || RLI_B2 != PDI_B2) &&
+  (FSI_B0 != PDI_B0 || FSI_B1 != PDI_B1 || FSI_B2 != PDI_B2)
+  proof by bv
+
+law bidi_utf8_3byte_roundtrip_and_valid(codepoint: U32):
+  codepoint < 0x0800u32 ||
+  codepoint > 0xFFFFu32 ||
+  (codepoint >= 0xD800u32 && codepoint <= 0xDFFFu32) ||
+  (
+    isValid3ByteUtf8(
+      bidiUtf8Byte0(codepoint),
+      bidiUtf8Byte1(codepoint),
+      bidiUtf8Byte2(codepoint),
+    ) &&
+      (
+        ((bidiUtf8Byte0(codepoint) & 0x0Fu8).toU32() << 12) |
+          ((bidiUtf8Byte1(codepoint) & 0x3Fu8).toU32() << 6) |
+          (bidiUtf8Byte2(codepoint) & 0x3Fu8).toU32()
+      ) == codepoint
+  )
+  proof by bv
+
+law bidi_isolate_delta_spec(codepoint: U32):
+  bidiIsolateDelta(codepoint) >= -1i8 &&
+  bidiIsolateDelta(codepoint) <= 1i8 &&
+  (bidiIsolateDelta(codepoint) == 1i8) == isIsolateInitiator(codepoint) &&
+  (bidiIsolateDelta(codepoint) == -1i8) == isIsolateTerminator(codepoint)
+  proof by lean:
+    intro codepoint
+    have hdisj : ¬(isIsolateInitiator codepoint = true ∧ isIsolateTerminator codepoint = true) := by
+      unfold isIsolateInitiator isIsolateTerminator LRI_CP RLI_CP FSI_CP PDI_CP
+      rintro ⟨hi, ht⟩
+      have hcp : codepoint = (8297 : UInt32) := by simpa using ht
+      subst hcp
+      cases hi
+    unfold bidiIsolateDelta
+    cases hi : isIsolateInitiator codepoint <;> cases ht : isIsolateTerminator codepoint
+    · rfl
+    · rfl
+    · rfl
+    · exact absurd ⟨hi, ht⟩ hdisj
+
+law bidi_pair_balanced_exact(openCodepoint: U32, closeCodepoint: U32):
+  bidiPairBalanced(openCodepoint, closeCodepoint) ==
+  (isIsolateInitiator(openCodepoint) && isIsolateTerminator(closeCodepoint))
+  proof by lean:
+    intro openCodepoint closeCodepoint
+    have hdisj : ∀ codepoint, ¬(isIsolateInitiator codepoint = true ∧ isIsolateTerminator codepoint = true) := by
+      intro codepoint
+      delta isIsolateInitiator isIsolateTerminator LRI_CP RLI_CP FSI_CP PDI_CP
+      rintro ⟨hi, ht⟩
+      have hcp : codepoint = (8297 : UInt32) := by
+        simp only [beq_iff_eq] at ht
+        exact ht
+      subst hcp
+      cases hi
+    delta bidiPairBalanced bidiStepDepth bidiIsolateDelta
+    cases hoi : isIsolateInitiator openCodepoint <;> cases hot : isIsolateTerminator openCodepoint <;>
+      cases hci : isIsolateInitiator closeCodepoint <;> cases hct : isIsolateTerminator closeCodepoint
+    · rfl
+    · rfl
+    · rfl
+    · exact absurd ⟨hci, hct⟩ (hdisj closeCodepoint)
+    · rfl
+    · rfl
+    · rfl
+    · exact absurd ⟨hci, hct⟩ (hdisj closeCodepoint)
+    · rfl
+    · rfl
+    · rfl
+    · exact absurd ⟨hci, hct⟩ (hdisj closeCodepoint)
+    · exact absurd ⟨hoi, hot⟩ (hdisj openCodepoint)
+    · exact absurd ⟨hoi, hot⟩ (hdisj openCodepoint)
+    · exact absurd ⟨hoi, hot⟩ (hdisj openCodepoint)
+    · exact absurd ⟨hoi, hot⟩ (hdisj openCodepoint)
+
+law bidi_isolate_depth_roundtrip(depth: I8, openCodepoint: U32):
+  depth < 0i8 ||
+  depth > 125i8 ||
+  !isIsolateInitiator(openCodepoint) ||
+  (
+    bidiStepDepth(depth, openCodepoint) == depth + 1i8 &&
+      bidiStepDepth(depth, openCodepoint) > 0i8 &&
+      bidiStepDepth(bidiStepDepth(depth, openCodepoint), PDI_CP) == depth
+  )
+  proof by lean:
+    intro depth openCodepoint
+    cases hneg : BitVec.slt depth (0#8)
+    · cases hhi : BitVec.slt (125#8) depth
+      · cases hop : isIsolateInitiator openCodepoint
+        · simp only [Bool.false_eq_true, ↓reduceIte, Bool.not_false]
+          rfl
+        · have hnlt : ¬(depth.toInt < 0) := by
+            intro hlt
+            have : BitVec.slt depth (0#8) = true := (BitVec.slt_iff_toInt_lt (x := depth) (y := 0#8)).mpr hlt
+            rw [hneg] at this; cases this
+          have hngt : ¬(125 < depth.toInt) := by
+            intro hgt
+            have : BitVec.slt (125#8) depth = true := (BitVec.slt_iff_toInt_lt (x := 125#8) (y := depth)).mpr hgt
+            rw [hhi] at this; cases this
+          have hnoov : BitVec.saddOverflow depth (1#8) = false := by
+            delta BitVec.saddOverflow
+            simp only [Bool.or_eq_false_iff, decide_eq_false_iff_not]
+            have h1 : (1#8).toInt = 1 := rfl
+            omega
+          have hpos : BitVec.slt (0#8) (depth + 1#8) = true := by
+            rw [BitVec.slt_iff_toInt_lt]
+            have hnotov : ¬BitVec.saddOverflow depth (1#8) = true := by
+              rw [hnoov]; intro h; cases h
+            have hsum : (depth + 1#8).toInt = depth.toInt + 1 := by
+              rw [BitVec.toInt_add_of_not_saddOverflow hnotov]; rfl
+            change (0 : Int) < (depth + 1#8).toInt
+            omega
+          have hpdi_i : isIsolateInitiator PDI_CP = false := rfl
+          have hpdi_t : isIsolateTerminator PDI_CP = true := rfl
+          have hzero : (1#8 + 255#8 : BitVec 8) = 0#8 := rfl
+          have hcancel : depth + 1#8 + 255#8 = depth := by
+            rw [BitVec.add_assoc, hzero, BitVec.add_zero]
+          delta bidiStepDepth bidiIsolateDelta I8.addC
+          simp only [hop, Bool.false_eq_true, ↓reduceIte, Bool.not_true,
+            hnoov, Bind.bind, Except.bind, Pure.pure, Except.pure,
+            hpdi_i, hpdi_t, hpos, hcancel, beq_self_eq_true]
+      · simp only [↓reduceIte]
+        rfl
+    · simp only [↓reduceIte]
+      rfl
+
+law bidi_nested_isolate_roundtrip(depth: I8, outerCodepoint: U32, innerCodepoint: U32):
+  depth < 0i8 ||
+  depth > 124i8 ||
+  !isIsolateInitiator(outerCodepoint) ||
+  !isIsolateInitiator(innerCodepoint) ||
+  (
+    bidiStepDepth(bidiStepDepth(depth, outerCodepoint), innerCodepoint) == depth + 2i8 &&
+      bidiStepDepth(
+        bidiStepDepth(
+          bidiStepDepth(bidiStepDepth(depth, outerCodepoint), innerCodepoint),
+          PDI_CP,
+        ),
+        PDI_CP,
+      ) == depth
+  )
+  proof by lean:
+    intro depth outerCodepoint innerCodepoint
+    cases hneg : BitVec.slt depth (0#8)
+    · cases hhi : BitVec.slt (124#8) depth
+      · cases hou : isIsolateInitiator outerCodepoint
+        · simp only [Bool.false_eq_true, ↓reduceIte, Bool.not_false]
+          rfl
+        · cases hin : isIsolateInitiator innerCodepoint
+          · simp only [Bool.false_eq_true, ↓reduceIte, Bool.not_false]
+            rfl
+          · have hnlt : ¬(depth.toInt < 0) := by
+              intro hlt
+              have : BitVec.slt depth (0#8) = true := (BitVec.slt_iff_toInt_lt (x := depth) (y := 0#8)).mpr hlt
+              rw [hneg] at this; cases this
+            have hngt : ¬(124 < depth.toInt) := by
+              intro hgt
+              have : BitVec.slt (124#8) depth = true := (BitVec.slt_iff_toInt_lt (x := 124#8) (y := depth)).mpr hgt
+              rw [hhi] at this; cases this
+            have hnoov : BitVec.saddOverflow depth (2#8) = false := by
+              delta BitVec.saddOverflow
+              simp only [Bool.or_eq_false_iff, decide_eq_false_iff_not]
+              have h2 : (2#8).toInt = 2 := rfl
+              omega
+            have hpdi_i : isIsolateInitiator PDI_CP = false := rfl
+            have hpdi_t : isIsolateTerminator PDI_CP = true := rfl
+            have hadd2 : depth + 1#8 + 1#8 = depth + 2#8 := by
+              rw [BitVec.add_assoc]; rfl
+            have hzero2 : (2#8 + (255#8 + 255#8) : BitVec 8) = 0#8 := rfl
+            have hcancel : depth + 2#8 + 255#8 + 255#8 = depth := by
+              rw [BitVec.add_assoc, BitVec.add_assoc, hzero2, BitVec.add_zero]
+            delta bidiStepDepth bidiIsolateDelta I8.addC
+            simp only [hou, hin, Bool.false_eq_true, ↓reduceIte, Bool.not_true,
+              hnoov, Bind.bind, Except.bind, Pure.pure, Except.pure,
+              hpdi_i, hpdi_t, hadd2, hcancel, beq_self_eq_true]
+      · simp only [↓reduceIte]
+        rfl
+    · simp only [↓reduceIte]
+      rfl
+
+law bidi_isolated_len_monotone(firstLength: U64, secondLength: U64):
+  (
+    firstLength > secondLength ||
+      secondLength > 0xFFFFFFFFFFFFFFF9u64 ||
+      isolatedByteLen(firstLength) <= isolatedByteLen(secondLength)
+  ) &&
+  (
+    firstLength >= secondLength ||
+      secondLength > 0xFFFFFFFFFFFFFFF9u64 ||
+      isolatedByteLen(firstLength) < isolatedByteLen(secondLength)
+  )
+  proof by bv
+
+law bidi_double_isolated_len(length: U64):
+  length > 0xFFFFFFFFFFFFFFF3u64 || isolatedByteLen(isolatedByteLen(length)) == length + 12u64
+  proof by bv

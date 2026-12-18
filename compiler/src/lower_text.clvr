@@ -1,0 +1,115 @@
+package i18n.compiler
+
+// String / byte scanning helpers shared by the lowering stages.
+
+data SplitPair(val left: String, val right: String)
+
+internal fun isAsciiSpace(byte: U8): Bool =
+  byte == 32u8 || byte == 9u8 || byte == 10u8 || byte == 13u8 || byte == 11u8 || byte == 12u8
+
+internal fun trimStr(text: &String): String {
+  val bytes = text.utf8
+  var lowerBound = 0u64
+  while (lowerBound < bytes.len && isAsciiSpace(bytes[lowerBound])) decreases (bytes.len - lowerBound) {
+    lowerBound = lowerBound + 1u64
+  }
+  var upperBound = bytes.len
+  while (upperBound > lowerBound && isAsciiSpace(bytes[upperBound - 1u64])) decreases (upperBound - lowerBound) {
+    upperBound = upperBound - 1u64
+  }
+  var output = Bytes.withCapacity(upperBound - lowerBound)
+  for (i in lowerBound until upperBound) {
+    output.push(bytes[i])
+  }
+  String(output)
+}
+
+internal fun sliceStringBytes(bytes: &Bytes, start: U64, end: U64): String {
+  if (start >= end) { return "" }
+  String(bytes.sub(start, end - start).toBuf())
+}
+
+internal fun sliceEqAscii(bytes: &Bytes, start: U64, end: U64, target: &String): Bool {
+  val targetBytes = target.utf8
+  if (end - start != targetBytes.len) { return false }
+  for (i in 0u64 until targetBytes.len) {
+    if (bytes[start + i] != targetBytes[i]) { return false }
+  }
+  true
+}
+
+internal fun splitOnceByte(text: &String, separator: U8): SplitPair? {
+  val bytes = text.utf8
+  for (i in 0u64 until bytes.len) {
+    if (bytes[i] == separator) {
+      return SplitPair(
+        sliceStringBytes(bytes, 0u64, i),
+        sliceStringBytes(bytes, i + 1u64, bytes.len)
+      )
+    }
+  }
+  null
+}
+
+internal fun isFluentIdentByte(byte: U8): Bool =
+  (byte >= 65u8 && byte <= 90u8) ||
+  (byte >= 97u8 && byte <= 122u8) ||
+  (byte >= 48u8 && byte <= 57u8) ||
+  byte == 95u8 ||
+  byte == 45u8
+
+internal fun isValidFluentIdentBytes(bytes: &Bytes, start: U64, end: U64): Bool {
+  if (start >= end) { return false }
+  val first = bytes[start]
+  val firstIsLetter = (first >= 65u8 && first <= 90u8) || (first >= 97u8 && first <= 122u8)
+  if (!firstIsLetter) { return false }
+  for (i in (start + 1u64) until end) {
+    if (!isFluentIdentByte(bytes[i])) { return false }
+  }
+  true
+}
+
+internal fun isValidFluentIdent(text: &String): Bool {
+  val bytes = text.utf8
+  isValidFluentIdentBytes(bytes, 0u64, bytes.len)
+}
+
+internal fun parseUnsignedU64Strict(text: &String): U64? {
+  val bytes = text.utf8
+  if (bytes.len == 0u64) { return null }
+  var accumulator = 0u64
+  for (i in 0u64 until bytes.len) {
+    val byte = bytes[i]
+    if (byte < 48u8 || byte > 57u8) { return null }
+    val digit = (byte - 48u8).toU64()
+    if (accumulator > 1844674407370955161u64) { return null }
+    if (accumulator == 1844674407370955161u64 && digit > 5u64) { return null }
+    accumulator = accumulator * 10u64 + digit
+  }
+  accumulator
+}
+
+internal fun parseSignedI64Strict(text: &String): I64? {
+  val bytes = text.utf8
+  if (bytes.len == 0u64) { return null }
+  val negative = bytes[0u64] == 45u8
+  val start = if (negative) { 1u64 } else { 0u64 }
+  if (start >= bytes.len) { return null }
+  val magnitudeText = sliceStringBytes(bytes, start, bytes.len)
+  val magnitudeOption = parseUnsignedU64Strict(magnitudeText)
+  val magnitude = when (magnitudeOption) {
+    is Some -> magnitudeOption.value
+    None -> return null
+  }
+  if (!negative) {
+    if (magnitude > 9223372036854775807u64) { return null }
+    magnitude.truncI64()
+  } else {
+    if (magnitude > 9223372036854775808u64) { return null }
+    if (magnitude == 9223372036854775808u64) {
+      -9223372036854775807i64 -% 1i64
+    } else {
+      0i64 - magnitude.truncI64()
+    }
+  }
+}

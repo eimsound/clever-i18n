@@ -1,0 +1,358 @@
+package i18n.compiler
+
+// CleverLang identifier, keyword, reserved symbol, and casing rules.
+
+private fun isAsciiUpperB(byte: U8): Bool = byte >= 65u8 && byte <= 90u8
+
+private fun isAsciiLowerB(byte: U8): Bool = byte >= 97u8 && byte <= 122u8
+
+private fun isAsciiAlphaB(byte: U8): Bool = isAsciiUpperB(byte) || isAsciiLowerB(byte)
+
+private fun isAsciiDigitB(byte: U8): Bool = byte >= 48u8 && byte <= 57u8
+
+private fun isAsciiAlnumB(byte: U8): Bool = isAsciiAlphaB(byte) || isAsciiDigitB(byte)
+
+private fun toUpperB(byte: U8): U8 = if (isAsciiLowerB(byte)) { byte -% 32u8 } else { byte }
+
+private fun toLowerB(byte: U8): U8 = if (isAsciiUpperB(byte)) { byte +% 32u8 } else { byte }
+
+fun isValidCleverIdent(identifier: &String): Bool {
+  val bytes = identifier.utf8
+  if (bytes.len == 0u64) { return false }
+  if (!isAsciiAlphaB(bytes[0u64]) && bytes[0u64] != 95u8) { return false }
+  for (i in 1u64 until bytes.len) {
+    if (!isAsciiAlnumB(bytes[i]) && bytes[i] != 95u8) { return false }
+  }
+  true
+}
+
+fun isValidCleverTypeIdent(identifier: &String): Bool {
+  val bytes = identifier.utf8
+  if (bytes.len == 0u64) { return false }
+  if (!isAsciiUpperB(bytes[0u64])) { return false }
+  for (i in 1u64 until bytes.len) {
+    if (!isAsciiAlnumB(bytes[i]) && bytes[i] != 95u8) { return false }
+  }
+  true
+}
+
+fun isCleverKeyword(identifier: &String): Bool =
+  identifier == "break" ||
+  identifier == "const" ||
+  identifier == "data" ||
+  identifier == "else" ||
+  identifier == "enum" ||
+  identifier == "export" ||
+  identifier == "extern" ||
+  identifier == "false" ||
+  identifier == "for" ||
+  identifier == "fun" ||
+  identifier == "if" ||
+  identifier == "in" ||
+  identifier == "is" ||
+  identifier == "law" ||
+  identifier == "mut" ||
+  identifier == "null" ||
+  identifier == "return" ||
+  identifier == "true" ||
+  identifier == "until" ||
+  identifier == "val" ||
+  identifier == "var" ||
+  identifier == "when" ||
+  identifier == "while"
+
+fun isReservedLocaleMethod(identifier: &String): Bool =
+  identifier == "copy" ||
+  identifier == "direction" ||
+  identifier == "discriminant" ||
+  identifier == "eq" ||
+  identifier == "show" ||
+  identifier == "toTag"
+
+fun isReservedTypeName(identifier: &String): Bool =
+  identifier == "Args" ||
+  identifier == "Array" ||
+  identifier == "BasicFormatter" ||
+  identifier == "Bool" ||
+  identifier == "Buf" ||
+  identifier == "Bytes" ||
+  identifier == "CardinalRuleId" ||
+  identifier == "Clock" ||
+  identifier == "CurrencyDisplay" ||
+  identifier == "DateTimeFormatOptions" ||
+  identifier == "DateTimeStyle" ||
+  identifier == "DateTimeValue" ||
+  identifier == "DecimalValue" ||
+  identifier == "Eq" ||
+  identifier == "F32" ||
+  identifier == "F64" ||
+  identifier == "FastF32" ||
+  identifier == "Fs" ||
+  identifier == "I128" ||
+  identifier == "I16" ||
+  identifier == "I32" ||
+  identifier == "I64" ||
+  identifier == "I8" ||
+  identifier == "Io" ||
+  identifier == "L10nFormatter" ||
+  identifier == "Locale" ||
+  identifier == "LocaleError" ||
+  identifier == "Map" ||
+  identifier == "MonthStyle" ||
+  identifier == "Net" ||
+  identifier == "NumberFormatOptions" ||
+  identifier == "NumberStyle" ||
+  identifier == "NumericStyle" ||
+  identifier == "Option" ||
+  identifier == "Ord" ||
+  identifier == "Ordering" ||
+  identifier == "OrdinalRuleId" ||
+  identifier == "PluralCategory" ||
+  identifier == "PluralOperands" ||
+  identifier == "Result" ||
+  identifier == "Secret" ||
+  identifier == "Set" ||
+  identifier == "Show" ||
+  identifier == "Slice" ||
+  identifier == "String" ||
+  identifier == "StringBuilder" ||
+  identifier == "TextDirection" ||
+  identifier == "TextWidth" ||
+  identifier == "U128" ||
+  identifier == "U16" ||
+  identifier == "U32" ||
+  identifier == "U64" ||
+  identifier == "U8" ||
+  identifier == "Unit" ||
+  identifier == "Vec"
+
+fun isReservedRuntimeHelper(identifier: &String): Bool =
+  identifier == "appendFsi" ||
+  identifier == "appendIsolated" ||
+  identifier == "appendIsolatedI64" ||
+  identifier == "appendIsolatedU64" ||
+  identifier == "appendPdi" ||
+  identifier == "basicFormatter" ||
+  identifier == "buildString" ||
+  identifier == "decimalFromI64" ||
+  identifier == "decimalFromU64" ||
+  identifier == "decimalValue" ||
+  identifier == "defaultDateTimeFormatOptions" ||
+  identifier == "defaultNumberFormatOptions" ||
+  identifier == "pluralOperandsDecimal" ||
+  identifier == "pluralOperandsI64" ||
+  identifier == "pluralOperandsU64" ||
+  identifier == "resolveCardinalRule" ||
+  identifier == "resolveOrdinalRule" ||
+  identifier == "selectCardinal" ||
+  identifier == "selectOrdinal" ||
+  identifier == "stringBuilder" ||
+  isPluralRuleFn(identifier)
+
+private fun isSegSep(byte: U8): Bool = byte == 45u8 || byte == 95u8 || byte == 46u8
+
+private fun isAllUpperWordSlice(bytes: &Bytes, start: U64, end: U64): Bool {
+  if (end - start <= 1u64) { return false }
+  var hasLetter = false
+  for (i in start until end) {
+    if (isAsciiLowerB(bytes[i])) { return false }
+    if (isAsciiUpperB(bytes[i])) { hasLetter = true }
+  }
+  hasLetter
+}
+
+private fun pushPascalSlice(output: &mut Buf<U8>, bytes: &Bytes, start: U64, end: U64) {
+  if (start >= end) { return }
+  val allUppercase = isAllUpperWordSlice(bytes, start, end)
+  output.push(toUpperB(bytes[start]))
+  for (i in (start + 1u64) until end) {
+    if (allUppercase) {
+      output.push(toLowerB(bytes[i]))
+    } else {
+      output.push(bytes[i])
+    }
+  }
+}
+
+private fun pushCamelFirstSlice(output: &mut Buf<U8>, bytes: &Bytes, start: U64, end: U64) {
+  if (start >= end) { return }
+  val allUppercase = isAllUpperWordSlice(bytes, start, end)
+  output.push(toLowerB(bytes[start]))
+  for (i in (start + 1u64) until end) {
+    if (allUppercase) {
+      output.push(toLowerB(bytes[i]))
+    } else {
+      output.push(bytes[i])
+    }
+  }
+}
+
+fun toPascalCase(input: &String): String {
+  val bytes = input.utf8
+  var output = Bytes.withCapacity(bytes.len)
+  var segmentStart = 0u64
+  for (i in 0u64 until bytes.len) {
+    if (isSegSep(bytes[i])) {
+      pushPascalSlice(output, bytes, segmentStart, i)
+      segmentStart = i + 1u64
+    }
+  }
+  pushPascalSlice(output, bytes, segmentStart, bytes.len)
+  String(output)
+}
+
+fun toCamelCase(input: &String): String {
+  val bytes = input.utf8
+  var output = Bytes.withCapacity(bytes.len)
+  var first = true
+  var segmentStart = 0u64
+  for (i in 0u64 until bytes.len) {
+    if (isSegSep(bytes[i])) {
+      if (i > segmentStart) {
+        if (first) {
+          pushCamelFirstSlice(output, bytes, segmentStart, i)
+          first = false
+        } else {
+          pushPascalSlice(output, bytes, segmentStart, i)
+        }
+      }
+      segmentStart = i + 1u64
+    }
+  }
+  if (bytes.len > segmentStart) {
+    if (first) {
+      pushCamelFirstSlice(output, bytes, segmentStart, bytes.len)
+    } else {
+      pushPascalSlice(output, bytes, segmentStart, bytes.len)
+    }
+  }
+  String(output)
+}
+
+fun entryToCamelCase(messageId: &String, attributeId: &String?): String {
+  var output = Bytes()
+  var first = true
+
+  val messageBytes = messageId.utf8
+  var segmentStart = 0u64
+  for (i in 0u64 until messageBytes.len) {
+    if (isSegSep(messageBytes[i])) {
+      if (i > segmentStart) {
+        if (first) {
+          pushCamelFirstSlice(output, messageBytes, segmentStart, i)
+          first = false
+        } else {
+          pushPascalSlice(output, messageBytes, segmentStart, i)
+        }
+      }
+      segmentStart = i + 1u64
+    }
+  }
+  if (messageBytes.len > segmentStart) {
+    if (first) {
+      pushCamelFirstSlice(output, messageBytes, segmentStart, messageBytes.len)
+      first = false
+    } else {
+      pushPascalSlice(output, messageBytes, segmentStart, messageBytes.len)
+    }
+  }
+
+  when (attributeId) {
+    is Some -> {
+      val attributeBytes = attributeId.value.utf8
+      var attributeSegmentStart = 0u64
+      for (i in 0u64 until attributeBytes.len) {
+        if (isSegSep(attributeBytes[i])) {
+          if (i > attributeSegmentStart) {
+            if (first) {
+              pushCamelFirstSlice(output, attributeBytes, attributeSegmentStart, i)
+              first = false
+            } else {
+              pushPascalSlice(output, attributeBytes, attributeSegmentStart, i)
+            }
+          }
+          attributeSegmentStart = i + 1u64
+        }
+      }
+      if (attributeBytes.len > attributeSegmentStart) {
+        if (first) {
+          pushCamelFirstSlice(output, attributeBytes, attributeSegmentStart, attributeBytes.len)
+        } else {
+          pushPascalSlice(output, attributeBytes, attributeSegmentStart, attributeBytes.len)
+        }
+      }
+    }
+    None -> {}
+  }
+
+  String(output)
+}
+
+fun entryToPascalCase(messageId: &String, attributeId: &String?): String {
+  var output = Bytes()
+  val messageBytes = messageId.utf8
+  var segmentStart = 0u64
+  for (i in 0u64 until messageBytes.len) {
+    if (isSegSep(messageBytes[i])) {
+      pushPascalSlice(output, messageBytes, segmentStart, i)
+      segmentStart = i + 1u64
+    }
+  }
+  pushPascalSlice(output, messageBytes, segmentStart, messageBytes.len)
+
+  when (attributeId) {
+    is Some -> {
+      val attributeBytes = attributeId.value.utf8
+      var attributeSegmentStart = 0u64
+      for (i in 0u64 until attributeBytes.len) {
+        if (isSegSep(attributeBytes[i])) {
+          pushPascalSlice(output, attributeBytes, attributeSegmentStart, i)
+          attributeSegmentStart = i + 1u64
+        }
+      }
+      pushPascalSlice(output, attributeBytes, attributeSegmentStart, attributeBytes.len)
+    }
+    None -> {}
+  }
+
+  String(output)
+}
+
+enum PackageNameError {
+  Empty,
+  InvalidSegment(val segment: String),
+  ReservedSelfPrefix,
+}
+
+// Single source of truth for validating a dotted CleverLang package name
+// (used by both `clever-i18n init` and `codegen.package` project validation).
+fun checkPackageName(packageName: &String): Result<Unit, PackageNameError> {
+  val bytes = packageName.utf8
+  if (bytes.len == 0u64) { return Err(PackageNameError.Empty) }
+
+  var segmentStart = 0u64
+  var segmentIndex = 0u64
+  var firstSegment = ""
+  var done = false
+  var i = 0u64
+  while (!done) decreases (bytes.len + 1u64 - i) {
+    val atEnd = i >= bytes.len
+    if (atEnd || bytes[i] == 46u8) {
+      var segmentBytes = Bytes.withCapacity(i - segmentStart)
+      for (j in segmentStart until i) { segmentBytes.push(bytes[j]) }
+      val segment = String(segmentBytes)
+      if (segmentIndex == 0u64) { firstSegment = segment.share() }
+      if (segment.len == 0u64 || !isValidCleverIdent(segment) || isCleverKeyword(segment)) {
+        return Err(PackageNameError.InvalidSegment(segment))
+      }
+      segmentStart = i + 1u64
+      segmentIndex = segmentIndex + 1u64
+      if (atEnd) { done = true }
+    }
+    if (!done) { i = i + 1u64 }
+  }
+  if (firstSegment == "self") {
+    return Err(PackageNameError.ReservedSelfPrefix)
+  }
+  Ok(())
+}

@@ -1,0 +1,118 @@
+package i18n.compiler
+
+import i18n.MAX_DECIMAL_SCALE
+
+// Number literals and variant-key identity.
+
+internal fun parseNumberLiteral(
+  diagnostics: &mut Diagnostics,
+  hasFile: Bool,
+  file: &String,
+  raw: &String,
+  span: SourceSpan,
+): NumberValue? {
+  val split = splitOnceByte(raw, 46u8)
+  when (split) {
+    is Some -> {
+      val integerText = split.value.left.share()
+      val fractionText = split.value.right.share()
+      val integerBytes = integerText.utf8
+      val negative = integerBytes.len > 0u64 && integerBytes[0u64] == 45u8
+      val unsignedIntegerText = if (negative) {
+        sliceStringBytes(integerBytes, 1u64, integerBytes.len)
+      } else {
+        integerText.share()
+      }
+      val integerOption = parseUnsignedU64Strict(unsignedIntegerText)
+      val integerPart = when (integerOption) {
+        is Some -> integerOption.value
+        None -> {
+          emitDiag(
+            diagnostics,
+            hasFile,
+            file,
+            DiagCode.E2001,
+            span,
+            "numeric literal `$raw` integer part overflows `U64`",
+            false,
+            "",
+          )
+          return null
+        }
+      }
+      val fractionLength = fractionText.len
+      if (fractionLength == 0u64 || fractionLength > MAX_DECIMAL_SCALE.toU64()) {
+        emitDiag(
+          diagnostics,
+          hasFile,
+          file,
+          DiagCode.E2001,
+          span,
+          "numeric literal `$raw` fractional scale $fractionLength exceeds maximum supported precision of $MAX_DECIMAL_SCALE digits",
+          true,
+          "use at most $MAX_DECIMAL_SCALE fractional digits for exact fixed-point `Decimal` literals",
+        )
+        return null
+      }
+      val fractionOption = parseUnsignedU64Strict(fractionText)
+      val fractionalDigits = when (fractionOption) {
+        is Some -> fractionOption.value
+        None -> {
+          emitDiag(
+            diagnostics,
+            hasFile,
+            file,
+            DiagCode.E2001,
+            span,
+            "numeric literal `$raw` fractional digits overflow `U64`",
+            false,
+            "",
+          )
+          return null
+        }
+      }
+      NumberValue.Decimal(negative, integerPart, fractionalDigits, fractionLength.truncU8())
+    }
+    None -> {
+      val integerOption = parseSignedI64Strict(raw)
+      when (integerOption) {
+        is Some -> NumberValue.Int(integerOption.value)
+        None -> {
+          emitDiag(
+            diagnostics,
+            hasFile,
+            file,
+            DiagCode.E2001,
+            span,
+            "integer literal `$raw` overflows `I64`",
+            false,
+            "",
+          )
+          null
+        }
+      }
+    }
+  }
+}
+
+internal fun variantDedupKey(key: &RawVariantKey): String = when (key) {
+  is RawVariantKey.Identifier -> "I:${key.name}"
+  is RawVariantKey.Number -> {
+    val numberValue = key.value
+    when (numberValue) {
+      is NumberValue.Int -> "N:${numberValue.value}"
+      is NumberValue.Decimal -> {
+        val isNegative =
+          numberValue.negative &&
+          (numberValue.integerPart != 0u64 || numberValue.fractionalDigits != 0u64)
+        val signText = if (isNegative) { "-" } else { "+" }
+        "D:$signText${numberValue.integerPart}.${numberValue.fractionalDigits}/${numberValue.scale}"
+      }
+    }
+  }
+}
+
+internal fun variantKeyDisplay(key: &RawVariantKey): String = when (key) {
+  is RawVariantKey.Identifier -> key.name.share()
+  is RawVariantKey.Number -> key.raw.share()
+}

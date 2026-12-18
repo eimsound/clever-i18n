@@ -1,0 +1,470 @@
+package i18n.compiler
+
+import i18n.*
+
+// Static expansion of select expressions.
+
+// Plural kind for a literal selector, recording when the message's default `@plural` decides it.
+private fun literalPluralKind(site: &PatternSite, output: &mut PatternBuilder): PluralKind {
+  if (!site.scope.isTerm && site.hasDefaultPlural) {
+    output.usedDefaultPlural = true
+    site.defaultPluralKind
+  } else {
+    PluralKind.Cardinal
+  }
+}
+
+private partial fun expandVariantPattern(
+  state: &mut ExpanderState,
+  graph: &LocaleGraph,
+  catalogs: &Buf<LocaleCatalog>,
+  raw: &RawArena,
+  inlinedArena: &mut InlinedArena,
+  patternIndex: U64,
+  site: &PatternSite,
+  output: &mut PatternBuilder,
+  shareText: Bool,
+  diagnostics: &mut Diagnostics,
+): U64 {
+  val child = expandPattern(
+    state,
+    graph,
+    catalogs,
+    raw,
+    inlinedArena,
+    patternIndex,
+    site,
+    shareText,
+    diagnostics,
+  )
+  if (child.usedDefaultPlural) { output.usedDefaultPlural = true }
+  mergePropagatedAnnotations(
+    output.propagated,
+    child.propagatedAnnotations,
+    state.localeTag,
+    site.hasFile,
+    site.file,
+    false,
+    zeroSpan(),
+    diagnostics,
+  )
+  child.patternIndex
+}
+
+// Selector known at compile time: splices the single winning variant.
+private partial fun expandWinningVariant(
+  state: &mut ExpanderState,
+  graph: &LocaleGraph,
+  catalogs: &Buf<LocaleCatalog>,
+  raw: &RawArena,
+  inlinedArena: &mut InlinedArena,
+  variants: &Buf<RawVariant>,
+  winningIndexOption: U64?,
+  selectSpan: SourceSpan,
+  site: &PatternSite,
+  output: &mut PatternBuilder,
+  diagnostics: &mut Diagnostics,
+) {
+  when (winningIndexOption) {
+    is Some -> {
+      val patternIndex = variants[winningIndexOption.value].patternIndex
+      val childIndex = expandVariantPattern(
+        state,
+        graph,
+        catalogs,
+        raw,
+        inlinedArena,
+        patternIndex,
+        site,
+        output,
+        false,
+        diagnostics,
+      )
+      output.splice(inlinedArena, childIndex)
+    }
+    None -> {
+      diagnostics.push(
+        diagError(DiagCode.E3003, "select expression has no default variant (`*`)")
+          .withOptFile(site.hasFile, site.file.share())
+          .withSpan(selectSpan),
+      )
+    }
+  }
+}
+
+// Selector is a runtime parameter: expands every variant and keeps the select.
+private partial fun expandRuntimeSelect(
+  state: &mut ExpanderState,
+  graph: &LocaleGraph,
+  catalogs: &Buf<LocaleCatalog>,
+  raw: &RawArena,
+  inlinedArena: &mut InlinedArena,
+  selectorName: &String,
+  selectorSpan: SourceSpan,
+  hasNumberOptions: Bool,
+  numberOptions: &NumberFormatOptions,
+  variants: &Buf<RawVariant>,
+  span: SourceSpan,
+  site: &PatternSite,
+  output: &mut PatternBuilder,
+  diagnostics: &mut Diagnostics,
+) {
+  // Fluent writes one variant, and any may be chosen at run time, so the costliest one counts.
+  val placeablesBefore = state.placeables
+  var worstPlaceables = placeablesBefore
+  var inlinedVariants = Buf<InlinedVariant>.withCapacity(variants.len)
+  for (i in 0u64 until variants.len) {
+    state.placeables = placeablesBefore
+    val childIndex =
+      expandVariantPattern(
+        state,
+        graph,
+        catalogs,
+        raw,
+        inlinedArena,
+        variants[i].patternIndex,
+        site,
+        output,
+        true,
+        diagnostics,
+      )
+    if (state.placeables > worstPlaceables) { worstPlaceables = state.placeables }
+    inlinedVariants.push(
+      InlinedVariant(
+        cloneRawVariantKey(variants[i].key),
+        childIndex,
+        variants[i].isDefault,
+        variants[i].span,
+      ),
+    )
+  }
+  state.placeables = worstPlaceables
+  val variantRange = inlinedArena.addVariants(inlinedVariants)
+  val selectIndex = inlinedArena.addSelect(
+    InlinedSelect(
+      selectorName.share(),
+      selectorSpan,
+      site.language.share(),
+      hasNumberOptions,
+      cloneNumberOptions(numberOptions),
+      variantRange,
+      span,
+    ),
+  )
+  output.add(inlinedArena, InlinedElement.Select(selectIndex))
+}
+
+private partial fun expandTermAttrSelect(
+  state: &mut ExpanderState,
+  graph: &LocaleGraph,
+  catalogs: &Buf<LocaleCatalog>,
+  raw: &RawArena,
+  inlinedArena: &mut InlinedArena,
+  termName: &String,
+  attribute: &String,
+  arguments: &Buf<RawNamedArg>,
+  selectorSpan: SourceSpan,
+  variants: &Buf<RawVariant>,
+  selectSpan: SourceSpan,
+  site: &PatternSite,
+  output: &mut PatternBuilder,
+  diagnostics: &mut Diagnostics,
+) {
+  val attributeOutputOption = expandTermEntry(
+    state,
+    graph,
+    catalogs,
+    raw,
+    inlinedArena,
+    termName,
+    true,
+    attribute,
+    arguments,
+    site.hasFile,
+    site.file,
+    selectorSpan,
+    false,
+    true,
+    diagnostics,
+  )
+  val attributePatternIndex = when (attributeOutputOption) {
+    is Some -> attributeOutputOption.value.patternIndex
+    None -> return
+  }
+  // A stopped attribute is incomplete, so whether it is constant is unknown.
+  if (state.stopped) { return }
+  val textOption = extractStaticText(inlinedArena, attributePatternIndex)
+  when (textOption) {
+    is Some -> {
+      val winningOption = selectVariantForStringIdx(variants, textOption.value)
+      expandWinningVariant(
+        state,
+        graph,
+        catalogs,
+        raw,
+        inlinedArena,
+        variants,
+        winningOption,
+        selectSpan,
+        site,
+        output,
+        diagnostics,
+      )
+    }
+    None -> {
+      diagnostics.push(
+        diagError(
+          DiagCode.E3006,
+          "term attribute `-$termName.$attribute` used as a select selector must evaluate to a compile-time constant string",
+        )
+          .withOptFile(site.hasFile, site.file.share())
+          .withSpan(selectorSpan)
+          .withHelp(
+            "avoid referencing dynamic messages with runtime variables inside term attributes used as selectors",
+          ),
+      )
+    }
+  }
+}
+
+// `NUMBER($arg, ...)` selector inside a term, where `$arg` is bound to a literal (or unbound).
+private partial fun expandTermNumberSelect(
+  state: &mut ExpanderState,
+  graph: &LocaleGraph,
+  catalogs: &Buf<LocaleCatalog>,
+  raw: &RawArena,
+  inlinedArena: &mut InlinedArena,
+  argumentName: &String,
+  argumentSpan: SourceSpan,
+  options: &NumberFormatOptions,
+  variants: &Buf<RawVariant>,
+  selectSpan: SourceSpan,
+  site: &PatternSite,
+  output: &mut PatternBuilder,
+  diagnostics: &mut Diagnostics,
+) {
+  val environmentIndexOption = strIndexGet(site.scope.environment.keys, argumentName)
+  val winningOption: U64? = when (environmentIndexOption) {
+    is Some -> {
+      val literal = cloneRawLiteral(site.scope.environment.values[environmentIndexOption.value])
+      when (literal) {
+        is RawLiteral.Num ->
+          selectVariantForNumberOptsIdx(
+            variants,
+            literal.value,
+            options,
+            site.language,
+            PluralKind.Cardinal,
+          )
+        is RawLiteral.Str -> {
+          diagnostics.push(
+            diagError(
+              DiagCode.E3008,
+              "`NUMBER(...)` selector argument `\$$argumentName` in term `${site.scope.termLabel}` resolved to a string literal; expected a number",
+            )
+              .withOptFile(site.hasFile, site.file.share())
+              .withSpan(argumentSpan),
+          )
+          return
+        }
+      }
+    }
+    None -> selectDefaultVariantIdx(variants)
+  }
+  expandWinningVariant(
+    state,
+    graph,
+    catalogs,
+    raw,
+    inlinedArena,
+    variants,
+    winningOption,
+    selectSpan,
+    site,
+    output,
+    diagnostics,
+  )
+}
+
+private partial fun expandNumberCallSelect(
+  state: &mut ExpanderState,
+  graph: &LocaleGraph,
+  catalogs: &Buf<LocaleCatalog>,
+  raw: &RawArena,
+  inlinedArena: &mut InlinedArena,
+  argument: &RawFunctionArg,
+  options: &NumberFormatOptions,
+  variants: &Buf<RawVariant>,
+  selectSpan: SourceSpan,
+  placeableSpan: SourceSpan,
+  site: &PatternSite,
+  output: &mut PatternBuilder,
+  diagnostics: &mut Diagnostics,
+) {
+  when (argument) {
+    is RawFunctionArg.NumberLiteral -> {
+      val kind = literalPluralKind(site, output)
+      val winningOption =
+        selectVariantForNumberOptsIdx(variants, argument.value, options, site.language, kind)
+      expandWinningVariant(
+        state,
+        graph,
+        catalogs,
+        raw,
+        inlinedArena,
+        variants,
+        winningOption,
+        selectSpan,
+        site,
+        output,
+        diagnostics,
+      )
+    }
+    is RawFunctionArg.VarRef -> {
+      if (site.scope.isTerm) {
+        expandTermNumberSelect(
+          state,
+          graph,
+          catalogs,
+          raw,
+          inlinedArena,
+          argument.name,
+          argument.span,
+          options,
+          variants,
+          selectSpan,
+          site,
+          output,
+          diagnostics,
+        )
+      } else {
+        expandRuntimeSelect(
+          state,
+          graph,
+          catalogs,
+          raw,
+          inlinedArena,
+          argument.name,
+          argument.span,
+          true,
+          options,
+          variants,
+          selectSpan.merge(placeableSpan),
+          site,
+          output,
+          diagnostics,
+        )
+      }
+    }
+  }
+}
+
+internal partial fun expandSelectExpr(
+  state: &mut ExpanderState,
+  graph: &LocaleGraph,
+  catalogs: &Buf<LocaleCatalog>,
+  raw: &RawArena,
+  inlinedArena: &mut InlinedArena,
+  selector: &RawSelectSelector,
+  variants: &Buf<RawVariant>,
+  selectSpan: SourceSpan,
+  placeableSpan: SourceSpan,
+  site: &PatternSite,
+  output: &mut PatternBuilder,
+  diagnostics: &mut Diagnostics,
+) {
+  // Selectors that are compile-time constants fall through to `expandWinningVariant`.
+  val winningOption: U64? = when (selector) {
+    is RawSelectSelector.VarRef -> {
+      if (!site.scope.isTerm) {
+        expandRuntimeSelect(
+          state,
+          graph,
+          catalogs,
+          raw,
+          inlinedArena,
+          selector.name,
+          selector.span,
+          false,
+          defaultNumberFormatOptions(),
+          variants,
+          selectSpan.merge(placeableSpan),
+          site,
+          output,
+          diagnostics,
+        )
+        return
+      }
+      val environmentIndexOption = strIndexGet(site.scope.environment.keys, selector.name)
+      when (environmentIndexOption) {
+        is Some -> selectVariantForLiteralIdx(
+          variants,
+          site.scope.environment.values[environmentIndexOption.value],
+          site.language,
+          PluralKind.Cardinal,
+        )
+        None -> selectDefaultVariantIdx(variants)
+      }
+    }
+    is RawSelectSelector.StringLiteral -> selectVariantForStringIdx(variants, selector.value)
+    is RawSelectSelector.NumberLiteral -> {
+      val kind = literalPluralKind(site, output)
+      selectVariantForNumberIdx(variants, selector.value, site.language, kind)
+    }
+    is RawSelectSelector.TermAttr -> {
+      expandTermAttrSelect(
+        state,
+        graph,
+        catalogs,
+        raw,
+        inlinedArena,
+        selector.name,
+        selector.attribute,
+        selector.arguments,
+        selector.span,
+        variants,
+        selectSpan,
+        site,
+        output,
+        diagnostics,
+      )
+      return
+    }
+    is RawSelectSelector.NumberCall -> {
+      val optionsOption =
+        validateNumberOptions(selector.options, selector.span, site.hasFile, site.file, diagnostics)
+      when (optionsOption) {
+        is Some -> expandNumberCallSelect(
+          state,
+          graph,
+          catalogs,
+          raw,
+          inlinedArena,
+          selector.argument,
+          optionsOption.value,
+          variants,
+          selectSpan,
+          placeableSpan,
+          site,
+          output,
+          diagnostics,
+        )
+        None -> {}
+      }
+      return
+    }
+  }
+  expandWinningVariant(
+    state,
+    graph,
+    catalogs,
+    raw,
+    inlinedArena,
+    variants,
+    winningOption,
+    selectSpan,
+    site,
+    output,
+    diagnostics,
+  )
+}

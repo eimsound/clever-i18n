@@ -1,0 +1,2071 @@
+package i18n.compiler
+
+import i18n.*
+import std.strings.*
+
+// Deterministic, `clever fmt`-compliant CleverLang (`.clvr`) code generator.
+
+const CLEVER_FMT_MAX_WIDTH: U64 = 100u64
+
+private fun utf8CharLen(text: &String): U64 {
+  val bytes = text.utf8
+  var count = 0u64
+  for (i in 0u64 until bytes.len) {
+    if ((bytes[i] & 0xC0u8) != 0x80u8) {
+      count = count + 1u64
+    }
+  }
+  count
+}
+
+private fun pushIndent(builder: &mut StringBuilder, indent: U64) {
+  var remaining = indent
+  while (remaining >= 16u64) decreases (remaining) {
+    builder.add("                ")
+    remaining = remaining - 16u64
+  }
+  if (remaining >= 8u64) {
+    builder.add("        ")
+    remaining = remaining - 8u64
+  }
+  if (remaining >= 4u64) {
+    builder.add("    ")
+    remaining = remaining - 4u64
+  }
+  if (remaining >= 2u64) {
+    builder.add("  ")
+    remaining = remaining - 2u64
+  }
+  if (remaining > 0u64) {
+    builder.add(" ")
+  }
+}
+
+// ---- Reusable 100-column layout combinators (`CLEVER_FMT_MAX_WIDTH`) ----
+
+private fun fitsMaxWidth(indent: U64, text: &String): Bool =
+  indent + utf8CharLen(text) <= CLEVER_FMT_MAX_WIDTH
+
+private fun remainingWidth(usedWidth: U64): U64 =
+  if (usedWidth < CLEVER_FMT_MAX_WIDTH) { CLEVER_FMT_MAX_WIDTH - usedWidth } else { 0u64 }
+
+private fun emitLine(builder: &mut StringBuilder, indent: U64, text: &String) {
+  pushIndent(builder, indent)
+  builder.add("$text\n")
+}
+
+private fun emitAssignLine(
+  builder: &mut StringBuilder,
+  indent: U64,
+  leftSide: &String,
+  rightSide: &String,
+) {
+  val single = "$leftSide = $rightSide"
+  if (fitsMaxWidth(indent, single)) {
+    emitLine(builder, indent, single)
+  } else {
+    emitLine(builder, indent, "$leftSide =")
+    emitLine(builder, indent + 2u64, rightSide)
+  }
+}
+
+private fun emitParenList(
+  builder: &mut StringBuilder,
+  indent: U64,
+  prefix: &String,
+  items: &Buf<String>,
+  suffix: &String,
+  minimumItemsToBreak: U64,
+) {
+  val single = "$prefix(${joinCommaSpace(items)})$suffix"
+  if (fitsMaxWidth(indent, single) || items.len < minimumItemsToBreak) {
+    emitLine(builder, indent, single)
+    return
+  }
+  emitLine(builder, indent, "$prefix(")
+  for (i in 0u64 until items.len) {
+    val comma = if (i + 1u64 < items.len) { "," } else { "" }
+    emitLine(builder, indent + 2u64, "${items[i]}$comma")
+  }
+  emitLine(builder, indent, ")$suffix")
+}
+
+private fun emitIfInlineOrBlock(
+  builder: &mut StringBuilder,
+  indent: U64,
+  condition: &String,
+  statement: &String,
+) {
+  val inline = "if ($condition) { $statement }"
+  if (fitsMaxWidth(indent, inline)) {
+    emitLine(builder, indent, inline)
+  } else {
+    emitLine(builder, indent, "if ($condition) {")
+    emitLine(builder, indent + 2u64, statement)
+    emitLine(builder, indent, "}")
+  }
+}
+
+private fun armMaxExprWidth(indent: U64, armLeftSide: &String): U64 =
+  remainingWidth(indent + utf8CharLen(armLeftSide) + 4u64)
+
+private fun emitWhenArmInline(
+  builder: &mut StringBuilder,
+  indent: U64,
+  armLeftSide: &String,
+  rightSide: &String,
+) {
+  emitLine(builder, indent, "$armLeftSide -> $rightSide")
+}
+
+private fun emitWhenHeaderInlineOrWrapped(
+  builder: &mut StringBuilder,
+  indent: U64,
+  expression: &String,
+): Bool {
+  val header = "when ($expression) {"
+  if (fitsMaxWidth(indent, header)) {
+    emitLine(builder, indent, header)
+    return true
+  }
+  if (fitsMaxWidth(indent + 2u64, expression)) {
+    emitLine(builder, indent, "when (")
+    emitLine(builder, indent + 2u64, expression)
+    emitLine(builder, indent, ") {")
+    return true
+  }
+  false
+}
+
+private fun hexUpperDigit(nibble: U8): U8 =
+  if (nibble < 10u8) { 48u8 +% nibble } else { 55u8 +% nibble }
+
+fun escapeCleverString(text: &String): String {
+  val bytes = text.utf8
+  var output = Bytes.withCapacity(bytes.len + 2u64)
+  output.push(34u8)
+  for (i in 0u64 until bytes.len) {
+    val byte = bytes[i]
+    if (byte == 92u8) {
+      output.push(92u8)
+      output.push(92u8)
+    } else if (byte == 34u8) {
+      output.push(92u8)
+      output.push(34u8)
+    } else if (byte == 36u8) {
+      output.push(92u8)
+      output.push(36u8)
+    } else if (byte == 10u8) {
+      output.push(92u8)
+      output.push(110u8)
+    } else if (byte == 13u8) {
+      output.push(92u8)
+      output.push(114u8)
+    } else if (byte == 9u8) {
+      output.push(92u8)
+      output.push(116u8)
+    } else if (byte == 0u8) {
+      output.push(92u8)
+      output.push(48u8)
+    } else if (byte < 0x20u8 || byte == 0x7Fu8) {
+      output.push(92u8)
+      output.push(120u8)
+      output.push(hexUpperDigit(byte >> 4u8))
+      output.push(hexUpperDigit(byte & 0x0Fu8))
+    } else {
+      output.push(byte)
+    }
+  }
+  output.push(34u8)
+  String(output)
+}
+
+private fun emitLocaleEnum(builder: &mut StringBuilder, project: &ValidatedProject) {
+  val localeEnum = project.configuration.localeEnum.share()
+  builder.add("@derive(Eq, Show)\n")
+  builder.add("enum $localeEnum: U16 {\n")
+  for (i in 0u64 until project.locales.len) {
+    builder.add("  ${project.locales[i].cleverVariant} = $i,\n")
+  }
+  builder.add("}\n")
+}
+
+private fun emitSelectorEnum(builder: &mut StringBuilder, enumDefinition: &EnumDef) {
+  builder.add("@derive(Eq, Show)\n")
+  builder.add("enum ${enumDefinition.name}: U16 {\n")
+  for (i in 0u64 until enumDefinition.variants.len) {
+    val variantName = enumDefinition.variants[i].cleverName.share()
+    emitAssignLine(builder, 2u64, variantName, "$i,")
+  }
+  builder.add("}\n")
+}
+
+private fun emitExprFun(
+  builder: &mut StringBuilder,
+  baseIndent: U64,
+  signature: &String,
+  expression: &String,
+) {
+  emitAssignLine(builder, baseIndent, signature, expression)
+}
+
+private fun emitWhenThisHeader(
+  builder: &mut StringBuilder,
+  baseIndent: U64,
+  signature: &String,
+): Bool {
+  val singleHeader = "$signature = when (this) {"
+  if (fitsMaxWidth(baseIndent, singleHeader)) {
+    emitLine(builder, baseIndent, singleHeader)
+    true
+  } else {
+    emitLine(builder, baseIndent, "$signature {")
+    emitLine(builder, baseIndent + 2u64, "when (this) {")
+    false
+  }
+}
+
+private fun emitWhenThisFooter(builder: &mut StringBuilder, baseIndent: U64, isSingleHeader: Bool) {
+  if (isSingleHeader) {
+    pushIndent(builder, baseIndent)
+    builder.add("}\n")
+  } else {
+    pushIndent(builder, baseIndent + 2u64)
+    builder.add("}\n")
+    pushIndent(builder, baseIndent)
+    builder.add("}\n")
+  }
+}
+
+private fun emitToTag(
+  builder: &mut StringBuilder,
+  project: &ValidatedProject,
+  localeEnum: &String
+) {
+  val signature = "fun toTag(&this): String"
+  if (project.locales.len == 1u64) {
+    val literal = escapeCleverString(project.locales[0u64].tag)
+    emitExprFun(builder, 2u64, signature, literal)
+    return
+  }
+  val single = emitWhenThisHeader(builder, 2u64, signature)
+  val armIndent = if (single) { 4u64 } else { 6u64 }
+  for (i in 0u64 until project.locales.len) {
+    pushIndent(builder, armIndent)
+    val literal = escapeCleverString(project.locales[i].tag)
+    builder.add("$localeEnum.${project.locales[i].cleverVariant} -> $literal\n")
+  }
+  emitWhenThisFooter(builder, 2u64, single)
+}
+
+private fun emitDirection(
+  builder: &mut StringBuilder,
+  project: &ValidatedProject,
+  localeEnum: &String,
+) {
+  val signature = "fun direction(&this): TextDirection"
+  var rtlCount = 0u64
+  for (i in 0u64 until project.locales.len) {
+    if (project.locales[i].direction == TextDirection.Rtl) {
+      rtlCount = rtlCount + 1u64
+    }
+  }
+  val ltrCount = project.locales.len - rtlCount
+  if (rtlCount == 0u64) {
+    emitExprFun(builder, 2u64, signature, "TextDirection.Ltr")
+    return
+  }
+  if (ltrCount == 0u64) {
+    emitExprFun(builder, 2u64, signature, "TextDirection.Rtl")
+    return
+  }
+
+  val explicitIsRtl = rtlCount <= ltrCount
+  val explicitDirection = if (explicitIsRtl) { TextDirection.Rtl } else { TextDirection.Ltr }
+  val explicitExpression = if (explicitIsRtl) { "TextDirection.Rtl" } else { "TextDirection.Ltr" }
+  val fallbackExpression = if (explicitIsRtl) { "TextDirection.Ltr" } else { "TextDirection.Rtl" }
+
+  val single = emitWhenThisHeader(builder, 2u64, signature)
+  val armIndent = if (single) { 4u64 } else { 6u64 }
+  for (i in 0u64 until project.locales.len) {
+    if (project.locales[i].direction == explicitDirection) {
+      pushIndent(builder, armIndent)
+      builder.add("$localeEnum.${project.locales[i].cleverVariant} -> $explicitExpression\n")
+    }
+  }
+  pushIndent(builder, armIndent)
+  builder.add("else -> $fallbackExpression\n")
+  emitWhenThisFooter(builder, 2u64, single)
+}
+
+private fun emitResolveLocale(
+  builder: &mut StringBuilder,
+  project: &ValidatedProject,
+  localeEnum: &String,
+) {
+  val defaultVariant = project.locales[project.defaultLocaleIndex].cleverVariant.share()
+  builder.add("fun resolve$localeEnum(locale: &Locale): $localeEnum {\n")
+  builder.add("  var current = locale.share()\n")
+  builder.add("  var steps = current.specificity() +% 1u8\n")
+  builder.add("  while (steps > 0u8) decreases (steps) {\n")
+  builder.add("    val tag = current.toTag()\n")
+  for (i in 0u64 until project.locales.len) {
+    val tagLiteral = escapeCleverString(project.locales[i].tag)
+    val cleverVariant = project.locales[i].cleverVariant.share()
+    emitIfInlineOrBlock(builder, 4u64, "tag == $tagLiteral", "return $localeEnum.$cleverVariant")
+  }
+  builder.add("    val next = current.parent()\n")
+  builder.add("    steps = steps - 1u8\n")
+  builder.add("    if (next != null) {\n")
+  builder.add("      current = next\n")
+  builder.add("    } else {\n")
+  builder.add("      break\n")
+  builder.add("    }\n")
+  builder.add("  }\n")
+  builder.add("  $localeEnum.$defaultVariant\n")
+  builder.add("}\n")
+}
+
+private fun emitParseLocale(
+  builder: &mut StringBuilder,
+  project: &ValidatedProject,
+  localeEnum: &String
+) {
+  val defaultVariant = project.locales[project.defaultLocaleIndex].cleverVariant.share()
+  builder.add("fun parse$localeEnum(tag: &String): $localeEnum {\n")
+  builder.add("  val parsed = parseLocale(tag)\n")
+  builder.add("  when (parsed) {\n")
+  builder.add("    is Ok -> resolve$localeEnum(parsed.value)\n")
+  builder.add("    is Err -> $localeEnum.$defaultVariant\n")
+  builder.add("  }\n")
+  builder.add("}\n")
+}
+
+// ---- Dynamic entry codegen ----
+
+data MethodCtx(
+  val hasLocale: Bool,
+  val locale: String,
+  val hasFormatter: Bool,
+  val formatter: String,
+  val hasLocaleTag: Bool,
+  val localeTag: String,
+  val parameters: Buf<ParamDef>,
+  val useIsolating: Bool,
+  val temporaryCounter: U64,
+  val builderName: String,
+  val argumentCounter: U64,
+)
+
+private fun ctxFindParamIdx(context: &MethodCtx, name: &String): U64? {
+  for (i in 0u64 until context.parameters.len) {
+    if (context.parameters[i].name == name) { return Some(i) }
+  }
+  null
+}
+
+private fun ctxRecvCall(context: &MethodCtx, method: &String): String {
+  if (context.builderName.len > 0u64) { return "${context.builderName}.$method" }
+  var collides = false
+  if (context.hasLocale && context.locale == method) { collides = true }
+  if (context.hasFormatter && context.formatter == method) { collides = true }
+  if (context.hasLocaleTag && context.localeTag == method) { collides = true }
+  for (i in 0u64 until context.parameters.len) {
+    if (context.parameters[i].cleverName == method) { collides = true }
+  }
+  if (collides) { "this.$method" } else { method.share() }
+}
+
+private fun ctxSbArg(context: &MethodCtx): String =
+  if (context.builderName.len > 0u64) { context.builderName.share() } else { "this" }
+
+private fun ctxNextArgName(context: &mut MethodCtx): String {
+  val index = context.argumentCounter
+  context = context.copy(argumentCounter = index + 1u64)
+  "_argument$index"
+}
+
+private fun ctxNextOpsName(context: &mut MethodCtx): String {
+  var tries = 0u64
+  var currentCounter = context.temporaryCounter
+  while (tries < 10000u64) decreases (10000u64 - tries) {
+    val candidate = if (currentCounter == 0u64) { "operands" } else { "operands$currentCounter" }
+    currentCounter = currentCounter + 1u64
+    tries = tries + 1u64
+    var collides = false
+    if (context.hasLocale && context.locale == candidate) { collides = true }
+    if (context.hasFormatter && context.formatter == candidate) { collides = true }
+    if (context.hasLocaleTag && context.localeTag == candidate) { collides = true }
+    for (i in 0u64 until context.parameters.len) {
+      if (context.parameters[i].cleverName == candidate) { collides = true }
+    }
+    if (!collides) {
+      context = context.copy(temporaryCounter = currentCounter)
+      return candidate
+    }
+  }
+  context = context.copy(temporaryCounter = currentCounter)
+  "operands$currentCounter"
+}
+
+// Selector enums cannot take these names: theirs join a message and a parameter name, each
+// capitalized, so they have at least two capitals.
+private fun formatterTypeParam(localeEnum: &String): String =
+  if (localeEnum == "F") { "Fmt" } else { "F" }
+
+private fun isParamCleverUsed(candidate: &String, parameters: &Buf<ParamDef>): Bool {
+  for (i in 0u64 until parameters.len) {
+    if (parameters[i].cleverName == candidate) { return true }
+  }
+  false
+}
+
+private fun pickLocaleLocalName(parameters: &Buf<ParamDef>): String {
+  if (!isParamCleverUsed("locale", parameters)) { return "locale" }
+  if (!isParamCleverUsed("_locale", parameters)) { return "_locale" }
+  var suffix = 1u64
+  while (suffix < 10000u64) decreases (10000u64 - suffix) {
+    val candidate = "_locale$suffix"
+    if (!isParamCleverUsed(candidate, parameters)) { return candidate }
+    suffix = suffix + 1u64
+  }
+  "_locale$suffix"
+}
+
+private fun pickFormatterParamName(
+  parameters: &Buf<ParamDef>,
+  hasLocale: Bool,
+  locale: &String,
+): String {
+  if (!(hasLocale && locale == "formatter") && !isParamCleverUsed("formatter", parameters)) {
+    return "formatter"
+  }
+  if (!(hasLocale && locale == "_formatter") && !isParamCleverUsed("_formatter", parameters)) {
+    return "_formatter"
+  }
+  var suffix = 1u64
+  while (suffix < 10000u64) decreases (10000u64 - suffix) {
+    val candidate = "_formatter$suffix"
+    if (!(hasLocale && locale == candidate) && !isParamCleverUsed(candidate, parameters)) {
+      return candidate
+    }
+    suffix = suffix + 1u64
+  }
+  "_formatter$suffix"
+}
+
+private fun pickLocaleTagName(
+  parameters: &Buf<ParamDef>,
+  hasLocale: Bool,
+  locale: &String,
+  formatter: &String,
+): String {
+  if (
+    !(hasLocale && locale == "localeTag") &&
+      formatter != "localeTag" &&
+      !isParamCleverUsed("localeTag", parameters)
+  ) {
+    return "localeTag"
+  }
+  if (
+    !(hasLocale && locale == "_localeTag") &&
+      formatter != "_localeTag" &&
+      !isParamCleverUsed("_localeTag", parameters)
+  ) {
+    return "_localeTag"
+  }
+  var suffix = 1u64
+  while (suffix < 10000u64) decreases (10000u64 - suffix) {
+    val candidate = "_localeTag$suffix"
+    if (
+      !(hasLocale && locale == candidate) &&
+        formatter != candidate &&
+        !isParamCleverUsed(candidate, parameters)
+    ) {
+      return candidate
+    }
+    suffix = suffix + 1u64
+  }
+  "_localeTag$suffix"
+}
+
+private fun emitStaticEntryMethod(
+  builder: &mut StringBuilder,
+  localeEnum: &String,
+  locales: &Buf<ValidatedLocale>,
+  validatedArena: &ValidatedArena,
+  entry: &ValidatedEntry,
+  fold: &EntryPatternFold,
+) {
+  val signature = "fun ${entry.cleverMethodName}(&this): String"
+  if (locales.len == 1u64) {
+    val literal = escapeCleverString(validatedArena.patterns[fold.patternByLocale[0u64]].staticText)
+    emitExprFun(builder, 2u64, signature, literal)
+    return
+  }
+
+  val bestPattern = fold.defaultFoldPatternIndex
+  val bestCount = fold.defaultFoldCount
+
+  if (bestCount == locales.len) {
+    val literal = escapeCleverString(validatedArena.patterns[bestPattern].staticText)
+    emitExprFun(builder, 2u64, signature, literal)
+    return
+  }
+
+  val single = emitWhenThisHeader(builder, 2u64, signature)
+  val armIndent = if (single) { 4u64 } else { 6u64 }
+  if (bestCount >= 2u64) {
+    for (i in 0u64 until locales.len) {
+      if (fold.patternByLocale[i] != bestPattern) {
+        val literal =
+          escapeCleverString(validatedArena.patterns[fold.patternByLocale[i]].staticText)
+        emitWhenArmInline(builder, armIndent, "$localeEnum.${locales[i].cleverVariant}", literal)
+      }
+    }
+    val defaultLiteral = escapeCleverString(validatedArena.patterns[bestPattern].staticText)
+    emitWhenArmInline(builder, armIndent, "else", defaultLiteral)
+  } else {
+    for (i in 0u64 until locales.len) {
+      val literal = escapeCleverString(validatedArena.patterns[fold.patternByLocale[i]].staticText)
+      emitWhenArmInline(builder, armIndent, "$localeEnum.${locales[i].cleverVariant}", literal)
+    }
+  }
+  emitWhenThisFooter(builder, 2u64, single)
+}
+
+private fun emitDynamicFunHeader(
+  builder: &mut StringBuilder,
+  baseIndent: U64,
+  entry: &ValidatedEntry,
+  enums: &Buf<EnumDef>,
+  hasFormatter: Bool,
+  formatterType: &String,
+  formatterParameter: &String,
+) {
+  var parameterParts = Buf<String>()
+  parameterParts.push("&this")
+  if (hasFormatter) {
+    parameterParts.push("$formatterParameter: &$formatterType")
+  }
+  for (i in 0u64 until entry.parameters.len) {
+    val parameterName = entry.parameters[i].cleverName.share()
+    val parameterType = paramTypeClever(entry.parameters[i].parameterType, enums)
+    parameterParts.push("$parameterName: $parameterType")
+  }
+
+  val functionPrefix = if (hasFormatter) {
+    "fun <$formatterType: L10nFormatter> ${entry.cleverMethodName}"
+  } else {
+    "fun ${entry.cleverMethodName}"
+  }
+
+  emitParenList(builder, baseIndent, functionPrefix, parameterParts, ": String {", 2u64)
+}
+
+private fun inlineCallArgExpr(cleverName: &String, kind: &CallArgKind): String? = when (kind) {
+  CallArgKind.Direct -> Some(cleverName.share())
+  CallArgKind.EnumDiscriminant -> Some("$cleverName.discriminant")
+  is CallArgKind.EnumToTagRemap -> null
+  is CallArgKind.TagToTagRemap -> null
+}
+
+private fun inlineMessageCallExpr(
+  context: &MethodCtx,
+  call: &ValidatedMessageCall,
+): String? {
+  if (call.isolate) { return null }
+  var arguments = Buf<String>.withCapacity(call.arguments.len + 3u64)
+  arguments.push(ctxSbArg(context))
+  if (call.usesFormatter) {
+    arguments.push(context.formatter.share())
+    arguments.push(context.localeTag.share())
+  }
+  for (i in 0u64 until call.arguments.len) {
+    val cleverName = context.parameters[call.arguments[i].parameterIndex].cleverName.share()
+    val expressionOption = inlineCallArgExpr(cleverName, call.arguments[i].kind)
+    when (expressionOption) {
+      is Some -> arguments.push(expressionOption.value.share())
+      None -> return null
+    }
+  }
+  Some("${call.helperName}(${joinCommaSpace(arguments)})")
+}
+
+private fun singleInlineElem(
+  context: &MethodCtx,
+  validatedArena: &ValidatedArena,
+  element: &ValidatedElement,
+  maximumExpressionWidth: U64,
+): String? = when (element) {
+  is ValidatedElement.Text -> {
+    val addFunction = ctxRecvCall(context, "add")
+    Some("$addFunction(${escapeCleverString(element.text)})")
+  }
+  is ValidatedElement.VarRef -> when (element.parameterType) {
+    ParamType.String -> {
+      val functionName = ctxRecvCall(context, "add")
+      Some("$functionName(${element.cleverName})")
+    }
+    ParamType.I64 -> {
+      val functionName = ctxRecvCall(context, "addI64")
+      Some("$functionName(${element.cleverName})")
+    }
+    ParamType.U64 -> {
+      val functionName = ctxRecvCall(context, "addU64")
+      Some("$functionName(${element.cleverName})")
+    }
+    else -> null
+  }
+  is ValidatedElement.MessageCall -> {
+    val expressionOption =
+      inlineMessageCallExpr(context, validatedArena.messageCalls[element.callIndex])
+    when (expressionOption) {
+      is Some ->
+        if (utf8CharLen(expressionOption.value) <= maximumExpressionWidth) {
+          Some(expressionOption.value.share())
+        } else {
+          null
+        }
+      None -> null
+    }
+  }
+  else -> null
+}
+
+private fun singleInlineStmt(
+  context: &MethodCtx,
+  validatedArena: &ValidatedArena,
+  patternIndex: U64,
+  maximumExpressionWidth: U64,
+): String? {
+  if (validatedArena.patterns[patternIndex].isStatic) {
+    val addFunction = ctxRecvCall(context, "add")
+    return Some("$addFunction(${escapeCleverString(validatedArena.patterns[patternIndex].staticText)})")
+  }
+  val elements = validatedArena.patterns[patternIndex].elements.share()
+  if (elements.len == 1u64) {
+    return singleInlineElem(context, validatedArena, elements[0u64], maximumExpressionWidth)
+  }
+  null
+}
+
+private partial fun emitWhenArm(
+  builder: &mut StringBuilder,
+  indent: U64,
+  armLeftSide: &String,
+  context: &mut MethodCtx,
+  enums: &Buf<EnumDef>,
+  validatedArena: &ValidatedArena,
+  patternIndex: U64,
+) {
+  val inlineOption =
+    singleInlineStmt(context, validatedArena, patternIndex, armMaxExprWidth(indent, armLeftSide))
+  when (inlineOption) {
+    is Some -> emitWhenArmInline(builder, indent, armLeftSide, inlineOption.value)
+    None -> {
+      emitLine(builder, indent, "$armLeftSide -> {")
+      emitPatternStmts(builder, indent + 2u64, context, enums, validatedArena, patternIndex)
+      emitLine(builder, indent, "}")
+    }
+  }
+}
+
+private fun emitCallArgsStmt(
+  builder: &mut StringBuilder,
+  indent: U64,
+  functionName: &String,
+  arguments: &Buf<String>,
+) {
+  emitParenList(builder, indent, functionName, arguments, "", 1u64)
+}
+
+private fun emitCallArgValue(
+  builder: &mut StringBuilder,
+  indent: U64,
+  context: &mut MethodCtx,
+  enums: &Buf<EnumDef>,
+  cleverName: &String,
+  kind: &CallArgKind,
+): String = when (kind) {
+  CallArgKind.Direct -> cleverName.share()
+  CallArgKind.EnumDiscriminant -> "$cleverName.discriminant"
+  is CallArgKind.EnumToTagRemap -> {
+    if (kind.pairs.len == 0u64) {
+      "${UNMATCHED_ENUM_TAG}u16"
+    } else {
+      val temporary = ctxNextArgName(context)
+      val enumName = enums[kind.enumId].name.share()
+      pushIndent(builder, indent)
+      builder.add("val $temporary = when ($cleverName) {\n")
+      for (pairIndex in 0u64 until kind.pairs.len) {
+        pushIndent(builder, indent + 2u64)
+        builder.add("$enumName.${kind.pairs[pairIndex].variantName} -> ${kind.pairs[pairIndex].targetTag}u16\n")
+      }
+      if (kind.pairs.len < enums[kind.enumId].variants.len) {
+        pushIndent(builder, indent + 2u64)
+        builder.add("else -> ${UNMATCHED_ENUM_TAG}u16\n")
+      }
+      pushIndent(builder, indent)
+      builder.add("}\n")
+      temporary
+    }
+  }
+  is CallArgKind.TagToTagRemap -> {
+    if (kind.pairs.len == 0u64) {
+      "${UNMATCHED_ENUM_TAG}u16"
+    } else {
+      val temporary = ctxNextArgName(context)
+      pushIndent(builder, indent)
+      builder.add("val $temporary = when ($cleverName) {\n")
+      for (pairIndex in 0u64 until kind.pairs.len) {
+        pushIndent(builder, indent + 2u64)
+        builder.add("${kind.pairs[pairIndex].sourceTag}u16 -> ${kind.pairs[pairIndex].targetTag}u16\n")
+      }
+      pushIndent(builder, indent + 2u64)
+      builder.add("else -> ${UNMATCHED_ENUM_TAG}u16\n")
+      pushIndent(builder, indent)
+      builder.add("}\n")
+      temporary
+    }
+  }
+}
+
+private fun emitMessageCall(
+  builder: &mut StringBuilder,
+  indent: U64,
+  context: &mut MethodCtx,
+  enums: &Buf<EnumDef>,
+  call: &ValidatedMessageCall,
+) {
+  var valueArguments = Buf<String>.withCapacity(call.arguments.len)
+  for (i in 0u64 until call.arguments.len) {
+    val cleverName = context.parameters[call.arguments[i].parameterIndex].cleverName.share()
+    valueArguments.push(
+      emitCallArgValue(builder, indent, context, enums, cleverName, call.arguments[i].kind),
+    )
+  }
+
+  var callArguments = Buf<String>.withCapacity(valueArguments.len + 3u64)
+  if (call.isolate) {
+    callArguments.push("this")
+  } else {
+    callArguments.push(ctxSbArg(context))
+  }
+  if (call.usesFormatter) {
+    callArguments.push(context.formatter.share())
+    callArguments.push(context.localeTag.share())
+  }
+  for (i in 0u64 until valueArguments.len) {
+    callArguments.push(valueArguments[i].share())
+  }
+
+  if (call.isolate) {
+    pushIndent(builder, indent)
+    val isolatedFunction = ctxRecvCall(context, "isolated")
+    builder.add("$isolatedFunction {\n")
+    emitCallArgsStmt(builder, indent + 2u64, call.helperName, callArguments)
+    pushIndent(builder, indent)
+    builder.add("}\n")
+  } else {
+    emitCallArgsStmt(builder, indent, call.helperName, callArguments)
+  }
+}
+
+private fun emitCall1Arg(
+  builder: &mut StringBuilder,
+  indent: U64,
+  functionName: &String,
+  argument: &String,
+) {
+  var arguments = Buf<String>.withCapacity(1u64)
+  arguments.push(argument.share())
+  emitParenList(builder, indent, functionName, arguments, "", 1u64)
+}
+
+private fun emitVarRef(
+  builder: &mut StringBuilder,
+  indent: U64,
+  context: &MethodCtx,
+  parameterName: &String,
+  parameterType: ParamType,
+  isolate: Bool,
+) {
+  val method = if (isolate) {
+    when (parameterType) {
+      ParamType.String -> "addIsolated"
+      ParamType.I64 -> "addIsolatedI64"
+      ParamType.U64 -> "addIsolatedU64"
+      else -> "addIsolated"
+    }
+  } else {
+    when (parameterType) {
+      ParamType.String -> "add"
+      ParamType.I64 -> "addI64"
+      ParamType.U64 -> "addU64"
+      else -> "add"
+    }
+  }
+  val callee = ctxRecvCall(context, method)
+  emitCall1Arg(builder, indent, callee, parameterName)
+}
+
+enum DecimalArgExpr {
+  Direct(val name: String),
+  FromInt(val functionName: String, val argument: String),
+  Literal(val negative: Bool, val integerPart: U64, val fractionalDigits: U64, val scale: U8),
+}
+
+private data NormExactDec(
+  val negative: Bool,
+  val integerPart: U64,
+  val trimmedScale: U8,
+  val trimmedDigits: U64,
+)
+
+private fun decimalArgFromValidated(
+  argument: &ValidatedNumberArg,
+  context: &MethodCtx,
+): DecimalArgExpr =
+  when (argument) {
+    is ValidatedNumberArg.Param -> {
+      val index = ctxFindParamIdx(context, argument.name)!!
+      val cleverName = context.parameters[index].cleverName.share()
+      when (context.parameters[index].parameterType) {
+        ParamType.Decimal -> DecimalArgExpr.Direct(cleverName)
+        ParamType.I64 -> DecimalArgExpr.FromInt("decimalFromI64", cleverName)
+        ParamType.U64 -> DecimalArgExpr.FromInt("decimalFromU64", cleverName)
+        else -> DecimalArgExpr.Direct(cleverName)
+      }
+    }
+    is ValidatedNumberArg.Literal -> {
+      val numberValue = argument.value
+      when (numberValue) {
+        is NumberValue.Int -> {
+          val minimumI64 = -9223372036854775807i64 -% 1i64
+          if (numberValue.value == minimumI64) {
+            DecimalArgExpr.Literal(true, 9223372036854775808u64, 0u64, 0u8)
+          } else {
+            DecimalArgExpr.FromInt("decimalFromI64", "${numberValue.value}i64")
+          }
+        }
+        is NumberValue.Decimal -> {
+          val clampedScale = clampScale(numberValue.scale)
+          val isNegative =
+            numberValue.negative &&
+            (numberValue.integerPart != 0u64 || numberValue.fractionalDigits != 0u64)
+          DecimalArgExpr.Literal(
+            isNegative,
+            numberValue.integerPart,
+            numberValue.fractionalDigits,
+            clampedScale,
+          )
+        }
+      }
+    }
+  }
+
+private fun decimalArgInline(expression: &DecimalArgExpr): String = when (expression) {
+  is DecimalArgExpr.Direct -> expression.name.share()
+  is DecimalArgExpr.FromInt -> "${expression.functionName}(${expression.argument})"
+  is DecimalArgExpr.Literal ->
+    "DecimalValue(${expression.negative}, ${expression.integerPart}u64, ${expression.fractionalDigits}u64, ${expression.scale}u8)"
+}
+
+private fun emitDecimalArgLine(
+  builder: &mut StringBuilder,
+  indent: U64,
+  expression: &DecimalArgExpr,
+  trailingComma: Bool,
+) {
+  val comma = if (trailingComma) { "," } else { "" }
+  when (expression) {
+    is DecimalArgExpr.Direct -> emitLine(builder, indent, "${expression.name}$comma")
+    is DecimalArgExpr.FromInt -> {
+      var arguments = Buf<String>.withCapacity(1u64)
+      arguments.push(expression.argument.share())
+      emitParenList(builder, indent, expression.functionName, arguments, comma, 1u64)
+    }
+    is DecimalArgExpr.Literal -> {
+      var arguments = Buf<String>.withCapacity(4u64)
+      arguments.push("${expression.negative}")
+      arguments.push("${expression.integerPart}u64")
+      arguments.push("${expression.fractionalDigits}u64")
+      arguments.push("${expression.scale}u8")
+      emitParenList(builder, indent, "DecimalValue", arguments, comma, 1u64)
+    }
+  }
+}
+
+private fun numberOptionsFields(options: &NumberFormatOptions): Buf<String> {
+  var fields = Buf<String>()
+  when (options.style) {
+    NumberStyle.Decimal -> {}
+    NumberStyle.Currency -> fields.push("style = NumberStyle.Currency")
+    NumberStyle.Percent -> fields.push("style = NumberStyle.Percent")
+  }
+  if (!options.useGrouping) { fields.push("useGrouping = false") }
+  if (options.minimumIntegerDigits != 1u8) {
+    fields.push("minimumIntegerDigits = ${options.minimumIntegerDigits}u8")
+  }
+  if (options.minimumFractionDigits != 0u8) {
+    fields.push("minimumFractionDigits = ${options.minimumFractionDigits}u8")
+  }
+  if (options.hasMaximumFractionDigits) {
+    fields.push("maximumFractionDigits = ${options.maximumFractionDigits}u8")
+    fields.push("hasMaximumFractionDigits = true")
+  }
+  if (options.currency.len > 0u64) {
+    fields.push("currency = ${escapeCleverString(options.currency)}")
+  }
+  when (options.currencyDisplay) {
+    CurrencyDisplay.Symbol -> {}
+    CurrencyDisplay.Code -> fields.push("currencyDisplay = CurrencyDisplay.Code")
+    CurrencyDisplay.Name -> fields.push("currencyDisplay = CurrencyDisplay.Name")
+  }
+  fields
+}
+
+private fun dtStyleClever(style: DateTimeStyle): String = when (style) {
+  DateTimeStyle.None -> ""
+  DateTimeStyle.Full -> "DateTimeStyle.Full"
+  DateTimeStyle.Long -> "DateTimeStyle.Long"
+  DateTimeStyle.Medium -> "DateTimeStyle.Medium"
+  DateTimeStyle.Short -> "DateTimeStyle.Short"
+}
+
+private fun textWidthClever(width: TextWidth): String = when (width) {
+  TextWidth.None -> ""
+  TextWidth.Narrow -> "TextWidth.Narrow"
+  TextWidth.Short -> "TextWidth.Short"
+  TextWidth.Long -> "TextWidth.Long"
+}
+
+private fun numStyleClever(style: NumericStyle): String = when (style) {
+  NumericStyle.None -> ""
+  NumericStyle.Numeric -> "NumericStyle.Numeric"
+  NumericStyle.TwoDigit -> "NumericStyle.TwoDigit"
+}
+
+private fun monthStyleClever(style: MonthStyle): String = when (style) {
+  MonthStyle.None -> ""
+  MonthStyle.Numeric -> "MonthStyle.Numeric"
+  MonthStyle.TwoDigit -> "MonthStyle.TwoDigit"
+  MonthStyle.Narrow -> "MonthStyle.Narrow"
+  MonthStyle.Short -> "MonthStyle.Short"
+  MonthStyle.Long -> "MonthStyle.Long"
+}
+
+private fun datetimeOptionsFields(options: &DateTimeFormatOptions): Buf<String> {
+  var fields = Buf<String>()
+  val dateStyle = dtStyleClever(options.dateStyle)
+  if (dateStyle.len > 0u64) { fields.push("dateStyle = $dateStyle") }
+  val timeStyle = dtStyleClever(options.timeStyle)
+  if (timeStyle.len > 0u64) { fields.push("timeStyle = $timeStyle") }
+  if (options.hasHour12) {
+    fields.push("hour12 = ${options.hour12}")
+    fields.push("hasHour12 = true")
+  }
+  val weekday = textWidthClever(options.weekday)
+  if (weekday.len > 0u64) { fields.push("weekday = $weekday") }
+  val era = textWidthClever(options.era)
+  if (era.len > 0u64) { fields.push("era = $era") }
+  val year = numStyleClever(options.year)
+  if (year.len > 0u64) { fields.push("year = $year") }
+  val month = monthStyleClever(options.month)
+  if (month.len > 0u64) { fields.push("month = $month") }
+  val day = numStyleClever(options.day)
+  if (day.len > 0u64) { fields.push("day = $day") }
+  val hour = numStyleClever(options.hour)
+  if (hour.len > 0u64) { fields.push("hour = $hour") }
+  val minute = numStyleClever(options.minute)
+  if (minute.len > 0u64) { fields.push("minute = $minute") }
+  val second = numStyleClever(options.second)
+  if (second.len > 0u64) { fields.push("second = $second") }
+  val timeZoneName = textWidthClever(options.timeZoneName)
+  if (timeZoneName.len > 0u64) { fields.push("timeZoneName = $timeZoneName") }
+  fields
+}
+
+private fun renderOptionsInline(defaultFunction: &String, fields: &Buf<String>): String =
+  if (fields.len == 0u64) {
+    defaultFunction.share()
+  } else {
+    "$defaultFunction.copy(${joinCommaSpace(fields)})"
+  }
+
+private fun emitOptionsExpr(
+  builder: &mut StringBuilder,
+  indent: U64,
+  defaultFunction: &String,
+  fields: &Buf<String>,
+) {
+  if (fields.len == 0u64) {
+    emitLine(builder, indent, defaultFunction)
+    return
+  }
+  emitParenList(builder, indent, "$defaultFunction.copy", fields, "", 1u64)
+}
+
+private fun emitFormatterCallStmt(
+  builder: &mut StringBuilder,
+  indent: U64,
+  context: &MethodCtx,
+  method: &String,
+  valueExpression: &DecimalArgExpr,
+  defaultOptionsFunction: &String,
+  optionsFields: &Buf<String>,
+  isolate: Bool,
+) {
+  val formatter = context.formatter.share()
+  val localeTag = context.localeTag.share()
+  val outerFunction =
+    if (isolate) { ctxRecvCall(context, "addIsolated") } else { ctxRecvCall(context, "add") }
+  val optionsInline = renderOptionsInline(defaultOptionsFunction, optionsFields)
+  val callInline =
+    "$formatter.$method($localeTag, ${decimalArgInline(valueExpression)}, $optionsInline)"
+  val statementInline = "$outerFunction($callInline)"
+
+  if (fitsMaxWidth(indent, statementInline)) {
+    emitLine(builder, indent, statementInline)
+    return
+  }
+
+  emitLine(builder, indent, "$outerFunction(")
+  if (fitsMaxWidth(indent + 2u64, callInline)) {
+    emitLine(builder, indent + 2u64, callInline)
+  } else {
+    emitLine(builder, indent + 2u64, "$formatter.$method(")
+    emitLine(builder, indent + 4u64, "$localeTag,")
+    emitDecimalArgLine(builder, indent + 4u64, valueExpression, true)
+    emitOptionsExpr(builder, indent + 4u64, defaultOptionsFunction, optionsFields)
+    emitLine(builder, indent + 2u64, ")")
+  }
+  emitLine(builder, indent, ")")
+}
+
+private fun emitIfEq(
+  builder: &mut StringBuilder,
+  indent: U64,
+  keyword: &String,
+  leftSide: &String,
+  rightSide: &String,
+) {
+  val inline = "$keyword ($leftSide == $rightSide) {"
+  if (fitsMaxWidth(indent, inline)) {
+    emitLine(builder, indent, inline)
+    return
+  }
+  val conditionIndent = indent + 2u64
+  val conditionLine = "$leftSide == $rightSide"
+  emitLine(builder, indent, "$keyword (")
+  if (fitsMaxWidth(conditionIndent, conditionLine)) {
+    emitLine(builder, conditionIndent, conditionLine)
+  } else {
+    emitLine(builder, conditionIndent, "$leftSide ==")
+    emitLine(builder, conditionIndent + 2u64, rightSide)
+  }
+  emitLine(builder, indent, ") {")
+}
+
+private fun emitIfAndTerms(
+  builder: &mut StringBuilder,
+  indent: U64,
+  keyword: &String,
+  terms: &Buf<String>,
+) {
+  val inlineCondition = joinStrings(terms, " && ")
+  val inline = "$keyword ($inlineCondition) {"
+  if (fitsMaxWidth(indent, inline)) {
+    emitLine(builder, indent, inline)
+    return
+  }
+  emitLine(builder, indent, "$keyword (")
+  if (fitsMaxWidth(indent + 2u64, inlineCondition)) {
+    emitLine(builder, indent + 2u64, inlineCondition)
+  } else {
+    for (i in 0u64 until terms.len) {
+      val lineIndent = if (i == 0u64) { indent + 2u64 } else { indent + 4u64 }
+      val suffix = if (i + 1u64 < terms.len) { " &&" } else { "" }
+      emitLine(builder, lineIndent, "${terms[i]}$suffix")
+    }
+  }
+  emitLine(builder, indent, ") {")
+}
+
+private fun emitValBinding(
+  builder: &mut StringBuilder,
+  indent: U64,
+  name: &String,
+  rightSide: &String,
+) {
+  emitAssignLine(builder, indent, "val $name", rightSide)
+}
+
+private fun normalizeExactDec(
+  negative: Bool,
+  integerPart: U64,
+  fractionalDigits: U64,
+  scale: U8,
+): NormExactDec {
+  val clampedScale = clampScale(scale)
+  if (clampedScale == 0u8 || fractionalDigits == 0u64) {
+    return NormExactDec(negative && integerPart != 0u64, integerPart, 0u8, 0u64)
+  }
+  var trimmedDigits = fractionalDigits
+  var trimmedScale = clampedScale
+  while (trimmedScale > 0u8 && trimmedDigits % 10u64 == 0u64) decreases (trimmedScale) {
+    trimmedDigits = trimmedDigits / 10u64
+    trimmedScale = trimmedScale - 1u8
+  }
+  NormExactDec(negative, integerPart, trimmedScale, trimmedDigits)
+}
+
+private fun emitPluralWhenHeaderDecimal(
+  builder: &mut StringBuilder,
+  indent: U64,
+  select: &ValidatedPluralSelect,
+  hasPrecomputedOperands: Bool,
+  precomputedOperands: &String,
+) {
+  val operandsExpression = if (hasPrecomputedOperands) {
+    precomputedOperands.share()
+  } else {
+    "${select.parameterCleverName}.toPluralOperands()"
+  }
+  val expression = "${select.ruleFunction}($operandsExpression)"
+  if (emitWhenHeaderInlineOrWrapped(builder, indent, expression)) { return }
+  emitLine(builder, indent, "when (")
+  emitLine(builder, indent + 2u64, "${select.ruleFunction}(")
+  emitLine(builder, indent + 4u64, operandsExpression)
+  emitLine(builder, indent + 2u64, ")")
+  emitLine(builder, indent, ") {")
+}
+
+private fun emitPluralWhenHeaderWithOptions(
+  builder: &mut StringBuilder,
+  indent: U64,
+  select: &ValidatedPluralSelect,
+) {
+  val receiverInline = when (select.parameterType) {
+    ParamType.Decimal -> select.parameterCleverName.share()
+    ParamType.I64 -> "decimalFromI64(${select.parameterCleverName})"
+    ParamType.U64 -> "decimalFromU64(${select.parameterCleverName})"
+    else -> select.parameterCleverName.share()
+  }
+  val fields = numberOptionsFields(select.numberOptions)
+  val optionsInline = renderOptionsInline("defaultNumberFormatOptions()", fields)
+  val operandsInline = "$receiverInline.toPluralOperandsWithOptions($optionsInline)"
+  val expressionInline = "${select.ruleFunction}($operandsInline)"
+
+  if (emitWhenHeaderInlineOrWrapped(builder, indent, expressionInline)) { return }
+  if (fitsMaxWidth(indent + 4u64, operandsInline)) {
+    emitLine(builder, indent, "when (")
+    emitLine(builder, indent + 2u64, "${select.ruleFunction}(")
+    emitLine(builder, indent + 4u64, operandsInline)
+    emitLine(builder, indent + 2u64, ")")
+    emitLine(builder, indent, ") {")
+  } else {
+    emitLine(builder, indent, "when (")
+    emitLine(builder, indent + 2u64, "${select.ruleFunction}(")
+    val methodOpen = "$receiverInline.toPluralOperandsWithOptions("
+    if (fitsMaxWidth(indent + 4u64, methodOpen) || select.parameterType == ParamType.Decimal) {
+      emitLine(builder, indent + 4u64, methodOpen)
+    } else {
+      val conversionFunction =
+        if (select.parameterType == ParamType.U64) { "decimalFromU64" } else { "decimalFromI64" }
+      emitLine(builder, indent + 4u64, "$conversionFunction(")
+      emitLine(builder, indent + 6u64, select.parameterCleverName)
+      emitLine(builder, indent + 4u64, ").toPluralOperandsWithOptions(")
+    }
+    emitOptionsExpr(builder, indent + 6u64, "defaultNumberFormatOptions()", fields)
+    emitLine(builder, indent + 4u64, ")")
+    emitLine(builder, indent + 2u64, ")")
+    emitLine(builder, indent, ") {")
+  }
+}
+
+private partial fun emitPluralCategoryDispatch(
+  builder: &mut StringBuilder,
+  indent: U64,
+  context: &mut MethodCtx,
+  enums: &Buf<EnumDef>,
+  validatedArena: &ValidatedArena,
+  select: &ValidatedPluralSelect,
+  hasPrecomputedOperands: Bool,
+  precomputedOperands: &String,
+) {
+  if (select.categoryBranches.len == 0u64) {
+    emitPatternStmts(builder, indent, context, enums, validatedArena, select.defaultPatternIndex)
+    return
+  }
+
+  if (select.hasNumberOptions) {
+    emitPluralWhenHeaderWithOptions(builder, indent, select)
+  } else if (select.parameterType == ParamType.Decimal) {
+    emitPluralWhenHeaderDecimal(
+      builder,
+      indent,
+      select,
+      hasPrecomputedOperands,
+      precomputedOperands,
+    )
+  } else {
+    val operandsFunction =
+      if (select.parameterType == ParamType.U64) { "pluralOperandsU64" } else { "pluralOperandsI64" }
+    val expression = "${select.ruleFunction}($operandsFunction(${select.parameterCleverName}))"
+    if (!emitWhenHeaderInlineOrWrapped(builder, indent, expression)) {
+      emitLine(builder, indent, "when (")
+      emitLine(builder, indent + 2u64, "${select.ruleFunction}(")
+      emitLine(builder, indent + 4u64, "$operandsFunction(")
+      emitLine(builder, indent + 6u64, select.parameterCleverName)
+      emitLine(builder, indent + 4u64, ")")
+      emitLine(builder, indent + 2u64, ")")
+      emitLine(builder, indent, ") {")
+    }
+  }
+
+  for (i in 0u64 until select.categoryBranches.len) {
+    val categoryName = pluralCategoryCleverName(select.categoryBranches[i].category)
+    emitWhenArm(
+      builder,
+      indent + 2u64,
+      categoryName,
+      context,
+      enums,
+      validatedArena,
+      select.categoryBranches[i].patternIndex,
+    )
+  }
+
+  if (select.categoryBranches.len < 6u64) {
+    emitWhenArm(
+      builder,
+      indent + 2u64,
+      "else",
+      context,
+      enums,
+      validatedArena,
+      select.defaultPatternIndex,
+    )
+  }
+
+  pushIndent(builder, indent)
+  builder.add("}\n")
+}
+
+private fun formatExactPluralInt(number: ExactPluralNumber): String? = when (number) {
+  is ExactPluralNumber.I64 -> Some("${number.value}i64")
+  is ExactPluralNumber.U64 -> Some("${number.value}u64")
+  is ExactPluralNumber.Decimal -> null
+}
+
+private partial fun emitPluralSelect(
+  builder: &mut StringBuilder,
+  indent: U64,
+  context: &mut MethodCtx,
+  enums: &Buf<EnumDef>,
+  validatedArena: &ValidatedArena,
+  select: &ValidatedPluralSelect,
+) {
+  if (select.exactBranches.len == 0u64) {
+    emitPluralCategoryDispatch(builder, indent, context, enums, validatedArena, select, false, "")
+    return
+  }
+
+  if (select.parameterType == ParamType.Decimal) {
+    val operandsName = ctxNextOpsName(context)
+    val rightSide = "${select.parameterCleverName}.toPluralOperands()"
+    emitValBinding(builder, indent, operandsName, rightSide)
+
+    for (i in 0u64 until select.exactBranches.len) {
+      val keyword = if (i == 0u64) { "if" } else { "} else if" }
+      val exactNumber = select.exactBranches[i].key
+      val normalized = when (exactNumber) {
+        is ExactPluralNumber.Decimal -> normalizeExactDec(
+          exactNumber.negative,
+          exactNumber.integerPart,
+          exactNumber.fractionalDigits,
+          exactNumber.scale,
+        )
+        is ExactPluralNumber.I64 -> NormExactDec(
+          exactNumber.value < 0i64,
+          uabs(exactNumber.value),
+          0u8,
+          0u64,
+        )
+        is ExactPluralNumber.U64 -> NormExactDec(false, exactNumber.value, 0u8, 0u64)
+      }
+      var terms = Buf<String>()
+      if (normalized.integerPart == 0u64 && normalized.trimmedDigits == 0u64) {
+        terms.push("$operandsName.integerDigits == 0u64")
+        terms.push("$operandsName.fractionDigitsWithoutTrailingZeros == 0u64")
+      } else {
+        if (normalized.negative) {
+          terms.push("${select.parameterCleverName}.negative")
+        } else {
+          terms.push("!${select.parameterCleverName}.negative")
+        }
+        terms.push("$operandsName.integerDigits == ${normalized.integerPart}u64")
+        terms.push(
+          "$operandsName.fractionDigitCountWithoutTrailingZeros == ${normalized.trimmedScale}u8",
+        )
+        terms.push(
+          "$operandsName.fractionDigitsWithoutTrailingZeros == ${normalized.trimmedDigits}u64",
+        )
+      }
+      emitIfAndTerms(builder, indent, keyword, terms)
+      emitPatternStmts(
+        builder,
+        indent + 2u64,
+        context,
+        enums,
+        validatedArena,
+        select.exactBranches[i].patternIndex,
+      )
+    }
+
+    pushIndent(builder, indent)
+    builder.add("} else {\n")
+    emitPluralCategoryDispatch(
+      builder,
+      indent + 2u64,
+      context,
+      enums,
+      validatedArena,
+      select,
+      true,
+      operandsName,
+    )
+    pushIndent(builder, indent)
+    builder.add("}\n")
+    return
+  }
+
+  for (i in 0u64 until select.exactBranches.len) {
+    val literal = formatExactPluralInt(select.exactBranches[i].key)!!
+    val keyword = if (i == 0u64) { "if" } else { "} else if" }
+    emitIfEq(builder, indent, keyword, select.parameterCleverName, literal)
+    emitPatternStmts(
+      builder,
+      indent + 2u64,
+      context,
+      enums,
+      validatedArena,
+      select.exactBranches[i].patternIndex,
+    )
+  }
+
+  pushIndent(builder, indent)
+  builder.add("} else {\n")
+  emitPluralCategoryDispatch(
+    builder,
+    indent + 2u64,
+    context,
+    enums,
+    validatedArena,
+    select,
+    false,
+    ""
+  )
+  pushIndent(builder, indent)
+  builder.add("}\n")
+}
+
+private partial fun emitEnumSelect(
+  builder: &mut StringBuilder,
+  indent: U64,
+  context: &mut MethodCtx,
+  enums: &Buf<EnumDef>,
+  validatedArena: &ValidatedArena,
+  select: &ValidatedEnumSelect,
+) {
+  if (select.branches.len == 0u64) {
+    emitPatternStmts(builder, indent, context, enums, validatedArena, select.defaultPatternIndex)
+    return
+  }
+
+  val enumName = enums[select.enumId].name.share()
+  val totalVariants = enums[select.enumId].variants.len
+
+  pushIndent(builder, indent)
+  builder.add("when (${select.parameterCleverName}) {\n")
+
+  for (i in 0u64 until select.branches.len) {
+    val leftSide = "$enumName.${select.branches[i].cleverVariantName}"
+    emitWhenArm(
+      builder,
+      indent + 2u64,
+      leftSide,
+      context,
+      enums,
+      validatedArena,
+      select.branches[i].patternIndex,
+    )
+  }
+
+  val coveredCount = select.branches.len
+  if (coveredCount < totalVariants) {
+    var defaultInBranches = false
+    for (i in 0u64 until select.branches.len) {
+      if (select.branches[i].variantIndex == select.defaultVariantIndex) {
+        defaultInBranches = true
+      }
+    }
+    if (coveredCount + 1u64 == totalVariants && !defaultInBranches) {
+      val defaultVariant =
+        enums[select.enumId].variants[select.defaultVariantIndex].cleverName.share()
+      val leftSide = "$enumName.$defaultVariant"
+      emitWhenArm(
+        builder,
+        indent + 2u64,
+        leftSide,
+        context,
+        enums,
+        validatedArena,
+        select.defaultPatternIndex,
+      )
+    } else {
+      emitWhenArm(
+        builder,
+        indent + 2u64,
+        "else",
+        context,
+        enums,
+        validatedArena,
+        select.defaultPatternIndex,
+      )
+    }
+  }
+
+  pushIndent(builder, indent)
+  builder.add("}\n")
+}
+
+private partial fun emitStringSelect(
+  builder: &mut StringBuilder,
+  indent: U64,
+  context: &mut MethodCtx,
+  enums: &Buf<EnumDef>,
+  validatedArena: &ValidatedArena,
+  select: &ValidatedStringSelect,
+) {
+  if (select.branches.len == 0u64) {
+    emitPatternStmts(builder, indent, context, enums, validatedArena, select.defaultPatternIndex)
+    return
+  }
+
+  for (i in 0u64 until select.branches.len) {
+    val literal = escapeCleverString(select.branches[i].key)
+    val keyword = if (i == 0u64) { "if" } else { "} else if" }
+    emitIfEq(builder, indent, keyword, select.parameterCleverName, literal)
+    emitPatternStmts(
+      builder,
+      indent + 2u64,
+      context,
+      enums,
+      validatedArena,
+      select.branches[i].patternIndex,
+    )
+  }
+
+  pushIndent(builder, indent)
+  builder.add("} else {\n")
+  emitPatternStmts(
+    builder,
+    indent + 2u64,
+    context,
+    enums,
+    validatedArena,
+    select.defaultPatternIndex
+  )
+  pushIndent(builder, indent)
+  builder.add("}\n")
+}
+
+private partial fun emitEnumTagSelect(
+  builder: &mut StringBuilder,
+  indent: U64,
+  context: &mut MethodCtx,
+  enums: &Buf<EnumDef>,
+  validatedArena: &ValidatedArena,
+  select: &ValidatedEnumTagSelect,
+) {
+  if (select.branches.len == 0u64) {
+    emitPatternStmts(builder, indent, context, enums, validatedArena, select.defaultPatternIndex)
+    return
+  }
+
+  pushIndent(builder, indent)
+  builder.add("when (${select.parameterCleverName}) {\n")
+  for (i in 0u64 until select.branches.len) {
+    val leftSide = "${select.branches[i].tag}u16"
+    emitWhenArm(
+      builder,
+      indent + 2u64,
+      leftSide,
+      context,
+      enums,
+      validatedArena,
+      select.branches[i].patternIndex,
+    )
+  }
+  emitWhenArm(
+    builder,
+    indent + 2u64,
+    "else",
+    context,
+    enums,
+    validatedArena,
+    select.defaultPatternIndex,
+  )
+  pushIndent(builder, indent)
+  builder.add("}\n")
+}
+
+private partial fun emitSelectRef(
+  builder: &mut StringBuilder,
+  indent: U64,
+  context: &mut MethodCtx,
+  enums: &Buf<EnumDef>,
+  validatedArena: &ValidatedArena,
+  select: &ValidatedSelect,
+) {
+  when (select) {
+    is ValidatedSelect.Plural ->
+      emitPluralSelect(builder, indent, context, enums, validatedArena, select.select)
+    is ValidatedSelect.Enum ->
+      emitEnumSelect(builder, indent, context, enums, validatedArena, select.select)
+    is ValidatedSelect.EnumTag ->
+      emitEnumTagSelect(builder, indent, context, enums, validatedArena, select.select)
+    is ValidatedSelect.StringMatch ->
+      emitStringSelect(builder, indent, context, enums, validatedArena, select.select)
+  }
+}
+
+private partial fun emitPatternElement(
+  builder: &mut StringBuilder,
+  indent: U64,
+  context: &mut MethodCtx,
+  enums: &Buf<EnumDef>,
+  validatedArena: &ValidatedArena,
+  element: &ValidatedElement,
+  isolatePlaceables: Bool,
+) {
+  when (element) {
+    is ValidatedElement.Text -> {
+      pushIndent(builder, indent)
+      val addFunction = ctxRecvCall(context, "add")
+      builder.add("$addFunction(${escapeCleverString(element.text)})\n")
+    }
+    is ValidatedElement.VarRef -> {
+      emitVarRef(
+        builder,
+        indent,
+        context,
+        element.cleverName,
+        element.parameterType,
+        isolatePlaceables,
+      )
+    }
+    is ValidatedElement.Select -> {
+      if (isolatePlaceables) {
+        pushIndent(builder, indent)
+        val isolatedFunction = ctxRecvCall(context, "isolated")
+        builder.add("$isolatedFunction {\n")
+        val previousBuilder = context.builderName.share()
+        context = context.copy(builderName = "")
+        emitSelectRef(
+          builder,
+          indent + 2u64,
+          context,
+          enums,
+          validatedArena,
+          validatedArena.selects[element.selectIndex],
+        )
+        context = context.copy(builderName = previousBuilder)
+        pushIndent(builder, indent)
+        builder.add("}\n")
+      } else {
+        emitSelectRef(
+          builder,
+          indent,
+          context,
+          enums,
+          validatedArena,
+          validatedArena.selects[element.selectIndex],
+        )
+      }
+    }
+    is ValidatedElement.FormatNumber -> {
+      val valueExpression =
+        decimalArgFromValidated(validatedArena.numberFormats[element.formatIndex].argument, context)
+      val fields = numberOptionsFields(validatedArena.numberFormats[element.formatIndex].options)
+      emitFormatterCallStmt(
+        builder,
+        indent,
+        context,
+        "formatNumber",
+        valueExpression,
+        "defaultNumberFormatOptions()",
+        fields,
+        isolatePlaceables,
+      )
+    }
+    is ValidatedElement.FormatDateTime -> {
+      val index =
+        ctxFindParamIdx(context, validatedArena.dateTimeFormats[element.formatIndex].parameter)!!
+      val valueExpression = DecimalArgExpr.Direct(context.parameters[index].cleverName.share())
+      val fields =
+        datetimeOptionsFields(validatedArena.dateTimeFormats[element.formatIndex].options)
+      emitFormatterCallStmt(
+        builder,
+        indent,
+        context,
+        "formatDateTime",
+        valueExpression,
+        "defaultDateTimeFormatOptions()",
+        fields,
+        isolatePlaceables,
+      )
+    }
+    is ValidatedElement.MessageCall -> {
+      emitMessageCall(
+        builder,
+        indent,
+        context,
+        enums,
+        validatedArena.messageCalls[element.callIndex]
+      )
+    }
+  }
+}
+
+private partial fun emitPatternStmts(
+  builder: &mut StringBuilder,
+  indent: U64,
+  context: &mut MethodCtx,
+  enums: &Buf<EnumDef>,
+  validatedArena: &ValidatedArena,
+  patternIndex: U64,
+) {
+  if (validatedArena.patterns[patternIndex].isStatic) {
+    pushIndent(builder, indent)
+    val addFunction = ctxRecvCall(context, "add")
+    builder.add("$addFunction(${escapeCleverString(validatedArena.patterns[patternIndex].staticText)})\n")
+    return
+  }
+  val elements = validatedArena.patterns[patternIndex].elements.share()
+  if (elements.len == 0u64) {
+    pushIndent(builder, indent)
+    val addFunction = ctxRecvCall(context, "add")
+    builder.add("$addFunction(\"\")\n")
+    return
+  }
+  val isolatePlaceables = context.useIsolating && elements.len > 1u64
+  for (i in 0u64 until elements.len) {
+    emitPatternElement(
+      builder,
+      indent,
+      context,
+      enums,
+      validatedArena,
+      elements[i],
+      isolatePlaceables,
+    )
+  }
+}
+
+private fun findSharedCall(slots: &Buf<SharedCallSlot>, patternIndex: U64): U64? {
+  for (i in 0u64 until slots.len) {
+    if (slots[i].patternIndex == patternIndex) { return Some(slots[i].callIndex) }
+  }
+  null
+}
+
+private partial fun emitDynamicArmOrCall(
+  builder: &mut StringBuilder,
+  indent: U64,
+  armLeftSide: &String,
+  context: &mut MethodCtx,
+  enums: &Buf<EnumDef>,
+  validatedArena: &ValidatedArena,
+  patternIndex: U64,
+  sharedCalls: &Buf<SharedCallSlot>,
+) {
+  val callOption = findSharedCall(sharedCalls, patternIndex)
+  when (callOption) {
+    is Some -> {
+      val callIndex = callOption.value
+      val maximumExpressionWidth = armMaxExprWidth(indent, armLeftSide)
+      val expressionOption =
+        inlineMessageCallExpr(context, validatedArena.messageCalls[callIndex])
+      when (expressionOption) {
+        is Some -> {
+          if (utf8CharLen(expressionOption.value) <= maximumExpressionWidth) {
+            emitWhenArmInline(builder, indent, armLeftSide, expressionOption.value)
+            return
+          }
+        }
+        None -> {}
+      }
+      emitLine(builder, indent, "$armLeftSide -> {")
+      emitMessageCall(
+        builder,
+        indent + 2u64,
+        context,
+        enums,
+        validatedArena.messageCalls[callIndex],
+      )
+      emitLine(builder, indent, "}")
+    }
+    None -> emitWhenArm(builder, indent, armLeftSide, context, enums, validatedArena, patternIndex)
+  }
+}
+
+private partial fun emitDynamicBodyOrCall(
+  builder: &mut StringBuilder,
+  indent: U64,
+  context: &mut MethodCtx,
+  enums: &Buf<EnumDef>,
+  validatedArena: &ValidatedArena,
+  patternIndex: U64,
+  sharedCalls: &Buf<SharedCallSlot>,
+) {
+  val callOption = findSharedCall(sharedCalls, patternIndex)
+  when (callOption) {
+    is Some ->
+      emitMessageCall(
+        builder,
+        indent,
+        context,
+        enums,
+        validatedArena.messageCalls[callOption.value],
+      )
+    None -> emitPatternStmts(builder, indent, context, enums, validatedArena, patternIndex)
+  }
+}
+
+private partial fun emitDynamicEntryMethod(
+  builder: &mut StringBuilder,
+  localeEnum: &String,
+  useIsolating: Bool,
+  locales: &Buf<ValidatedLocale>,
+  enums: &Buf<EnumDef>,
+  validatedArena: &ValidatedArena,
+  entry: &ValidatedEntry,
+  fold: &EntryPatternFold,
+  sharedCalls: &Buf<SharedCallSlot>,
+) {
+  val bestPattern = fold.defaultFoldPatternIndex
+  val bestCount = fold.defaultFoldCount
+
+  val allSame = bestCount == locales.len
+  val hasLocale = !allSame
+  val localeLocal = if (hasLocale) { pickLocaleLocalName(entry.parameters) } else { "" }
+  val hasFormatter = entry.usesFormatter
+  val formatterParameter =
+    if (hasFormatter) { pickFormatterParamName(
+      entry.parameters,
+      hasLocale,
+      localeLocal
+    ) } else { "" }
+  val localeTag = if (hasFormatter) {
+    pickLocaleTagName(entry.parameters, hasLocale, localeLocal, formatterParameter)
+  } else {
+    ""
+  }
+
+  emitDynamicFunHeader(
+    builder,
+    2u64,
+    entry,
+    enums,
+    hasFormatter,
+    formatterTypeParam(localeEnum),
+    formatterParameter,
+  )
+  if (hasLocale) {
+    builder.add("    val $localeLocal = this\n")
+  }
+  if (hasFormatter) {
+    val toTagCall =
+      if (isParamCleverUsed("toTag", entry.parameters)) { "this.toTag()" } else { "toTag()" }
+    builder.add("    val $localeTag = $toTagCall\n")
+  }
+
+  var context = MethodCtx(
+    hasLocale,
+    localeLocal.share(),
+    hasFormatter,
+    formatterParameter,
+    hasFormatter,
+    localeTag,
+    entry.parameters.share(),
+    useIsolating,
+    0u64,
+    "",
+    0u64,
+  )
+
+  builder.add("    buildString {\n")
+  if (allSame) {
+    emitDynamicBodyOrCall(builder, 6u64, context, enums, validatedArena, bestPattern, sharedCalls)
+  } else {
+    builder.add("      when ($localeLocal) {\n")
+    if (bestCount >= 2u64) {
+      for (i in 0u64 until locales.len) {
+        if (fold.patternByLocale[i] != bestPattern) {
+          val leftSide = "$localeEnum.${locales[i].cleverVariant}"
+          emitDynamicArmOrCall(
+            builder,
+            8u64,
+            leftSide,
+            context,
+            enums,
+            validatedArena,
+            fold.patternByLocale[i],
+            sharedCalls,
+          )
+        }
+      }
+      emitDynamicArmOrCall(
+        builder,
+        8u64,
+        "else",
+        context,
+        enums,
+        validatedArena,
+        bestPattern,
+        sharedCalls,
+      )
+    } else {
+      for (i in 0u64 until locales.len) {
+        val leftSide = "$localeEnum.${locales[i].cleverVariant}"
+        emitDynamicArmOrCall(
+          builder,
+          8u64,
+          leftSide,
+          context,
+          enums,
+          validatedArena,
+          fold.patternByLocale[i],
+          sharedCalls,
+        )
+      }
+    }
+    builder.add("      }\n")
+  }
+  builder.add("    }\n")
+  builder.add("  }\n")
+}
+
+// Appends the method of one entry. Together they form the end of the file after `emitFileHead`.
+private partial fun emitEntryMethod(
+  builder: &mut StringBuilder,
+  localeEnum: &String,
+  useIsolating: Bool,
+  locales: &Buf<ValidatedLocale>,
+  enums: &Buf<EnumDef>,
+  validatedArena: &ValidatedArena,
+  entry: &ValidatedEntry,
+  fold: &EntryPatternFold,
+  sharedCalls: &Buf<SharedCallSlot>,
+) {
+  builder.add("\n")
+  if (entryIsAllStaticText(entry, validatedArena)) {
+    emitStaticEntryMethod(builder, localeEnum, locales, validatedArena, entry, fold)
+  } else {
+    emitDynamicEntryMethod(
+      builder,
+      localeEnum,
+      useIsolating,
+      locales,
+      enums,
+      validatedArena,
+      entry,
+      fold,
+      sharedCalls,
+    )
+  }
+}
+
+private fun helperParamTypeClever(resolution: &ParamResolution, enums: &Buf<EnumDef>): String =
+  when (resolution) {
+    ParamResolution.String -> "&String"
+    ParamResolution.DateTime -> "&DateTimeValue"
+    is ParamResolution.Plural -> paramTypeClever(resolution.parameterType, enums)
+    is ParamResolution.Enum -> enums[resolution.enumId].name.share()
+    is ParamResolution.EnumTag -> "U16"
+    ParamResolution.Poisoned -> "&String"
+  }
+
+// Appends one top-level `private fun _i18nMsgK(...)` helper writing directly into `_builder`.
+private partial fun emitHelperFun(
+  builder: &mut StringBuilder,
+  localeEnum: &String,
+  useIsolating: Bool,
+  enums: &Buf<EnumDef>,
+  validatedArena: &ValidatedArena,
+  helperName: &String,
+  usesFormatter: Bool,
+  parameterDefinitions: &Buf<ParamDef>,
+  resolutions: &Buf<ParamResolution>,
+  patternIndex: U64,
+) {
+  val formatterType = formatterTypeParam(localeEnum)
+  var parameterParts = Buf<String>.withCapacity(parameterDefinitions.len + 3u64)
+  parameterParts.push("_builder: &mut StringBuilder")
+  if (usesFormatter) {
+    parameterParts.push("_formatter: &$formatterType")
+    parameterParts.push("_localeTag: &String")
+  }
+  for (i in 0u64 until parameterDefinitions.len) {
+    val parameterName = parameterDefinitions[i].cleverName.share()
+    val parameterType = helperParamTypeClever(resolutions[i], enums)
+    parameterParts.push("$parameterName: $parameterType")
+  }
+
+  val prefix = if (usesFormatter) {
+    "private fun <$formatterType: L10nFormatter> $helperName"
+  } else {
+    "private fun $helperName"
+  }
+  builder.add("\n")
+  emitParenList(builder, 0u64, prefix, parameterParts, " {", 2u64)
+
+  var context = MethodCtx(
+    false,
+    "",
+    usesFormatter,
+    "_formatter",
+    usesFormatter,
+    "_localeTag",
+    parameterDefinitions.share(),
+    useIsolating,
+    0u64,
+    "_builder",
+    0u64,
+  )
+  emitPatternStmts(builder, 2u64, context, enums, validatedArena, patternIndex)
+  builder.add("}\n")
+}
+
+// Appends the generated source file up to the first entry's method.
+fun emitFileHead(builder: &mut StringBuilder, project: &ValidatedProject) {
+  val localeEnum = project.configuration.localeEnum.share()
+
+  builder.add("// @generated by clever-i18n — DO NOT EDIT.\n")
+  if (project.configuration.hasPackage) {
+    builder.add("package ${project.configuration.packageName}\n")
+  }
+  builder.add("\n")
+  builder.add("import i18n.*\n")
+
+  builder.add("\n")
+  emitLocaleEnum(builder, project)
+
+  for (i in 0u64 until project.enums.len) {
+    builder.add("\n")
+    emitSelectorEnum(builder, project.enums[i])
+  }
+
+  builder.add("\n")
+  emitResolveLocale(builder, project, localeEnum)
+
+  builder.add("\n")
+  emitParseLocale(builder, project, localeEnum)
+
+  builder.add("\n")
+  builder.add("impl $localeEnum {\n")
+
+  emitToTag(builder, project, localeEnum)
+
+  builder.add("\n")
+  emitDirection(builder, project, localeEnum)
+}
+
+fun emitFileEnd(builder: &mut StringBuilder) {
+  builder.add("}\n")
+}
+
+// ---- Clean Codegen Stage Boundary (`CodeSections` & `CodeEmitter`) ----
+
+data CodeSections(val head: String, val methods: String, val helpers: String)
+
+fun emptyCodeSections(): CodeSections = CodeSections("", "", "")
+
+data CodeEmitter(
+  val localeEnum: String,
+  val useIsolating: Bool,
+  val methods: StringBuilder,
+  val helpers: StringBuilder,
+)
+
+fun codeEmitterNew(configuration: &ProjectConfig): CodeEmitter =
+  CodeEmitter(
+    configuration.localeEnum.share(),
+    configuration.useIsolating,
+    stringBuilder(),
+    stringBuilder(),
+  )
+
+impl CodeEmitter {
+  partial fun emitEntry(
+    &mut this,
+    locales: &Buf<ValidatedLocale>,
+    enums: &Buf<EnumDef>,
+    validatedArena: &ValidatedArena,
+    entry: &ValidatedEntry,
+    fold: &EntryPatternFold,
+    sharedCalls: &Buf<SharedCallSlot>,
+  ) {
+    val localeEnum = this.localeEnum.share()
+    val useIsolating = this.useIsolating
+    emitEntryMethod(
+      this.methods,
+      localeEnum,
+      useIsolating,
+      locales,
+      enums,
+      validatedArena,
+      entry,
+      fold,
+      sharedCalls,
+    )
+  }
+
+  partial fun emitPendingHelpers(
+    &mut this,
+    enums: &Buf<EnumDef>,
+    pending: &Buf<ValidatedHelper>,
+  ) {
+    val localeEnum = this.localeEnum.share()
+    val useIsolating = this.useIsolating
+    for (i in 0u64 until pending.len) {
+      emitHelperFun(
+        this.helpers,
+        localeEnum,
+        useIsolating,
+        enums,
+        pending[i].validatedArena,
+        pending[i].name,
+        pending[i].usesFormatter,
+        pending[i].parameterDefinitions,
+        pending[i].resolutions,
+        pending[i].patternIndex,
+      )
+    }
+  }
+
+  fun finish(&mut this, project: &ValidatedProject): CodeSections {
+    emitFileEnd(this.methods)
+    var head = stringBuilder()
+    emitFileHead(head, project)
+    CodeSections(
+      head.build(),
+      this.methods.build(),
+      this.helpers.build(),
+    )
+  }
+}

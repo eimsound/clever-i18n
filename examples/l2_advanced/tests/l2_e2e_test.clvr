@@ -1,0 +1,1121 @@
+import i18n.*
+import example.l2.*
+
+fun join2(first: &String, second: &String): String = buildString {
+  add(first)
+  add(second)
+}
+
+fun join3(first: &String, second: &String, third: &String): String = buildString {
+  add(first)
+  add(second)
+  add(third)
+}
+
+fun join4(first: &String, second: &String, third: &String, fourth: &String): String = buildString {
+  add(first)
+  add(second)
+  add(third)
+  add(fourth)
+}
+
+fun assertEqStr(output: &mut Out, actual: &String, expected: &String, label: &Bytes): Bool {
+  if (actual != expected) {
+    output.println(label)
+    output.println(actual.utf8)
+    output.println(expected.utf8)
+    return false
+  }
+  true
+}
+
+fun assertBool(output: &mut Out, condition: Bool, label: &Bytes): Bool {
+  if (!condition) {
+    output.println(label)
+    return false
+  }
+  true
+}
+
+fun countFsi(text: &String): U64 {
+  var count = 0u64
+  var previousTwo = 0u8
+  var previous = 0u8
+  val bytes = text.utf8
+  for (byte in bytes) {
+    if (previousTwo == 0xE2u8 && previous == 0x81u8 && byte == 0xA8u8) {
+      count = count + 1u64
+    }
+    previousTwo = previous
+    previous = byte
+  }
+  count
+}
+
+fun countPdi(text: &String): U64 {
+  var count = 0u64
+  var previousTwo = 0u8
+  var previous = 0u8
+  val bytes = text.utf8
+  for (byte in bytes) {
+    if (previousTwo == 0xE2u8 && previous == 0x81u8 && byte == 0xA9u8) {
+      count = count + 1u64
+    }
+    previousTwo = previous
+    previous = byte
+  }
+  count
+}
+
+fun startsWithFsi(text: &String): Bool {
+  val bytes = text.utf8
+  bytes.len >= 3u64 && bytes[0u64] == 0xE2u8 && bytes[1u64] == 0x81u8 && bytes[2u64] == 0xA8u8
+}
+
+fun testLocaleResolution(output: &mut Out): Bool {
+  if (!assertEqStr(output, AppLocale.En.toTag(), "en", b"FAIL en.toTag")) { return false }
+  if (!assertEqStr(output, AppLocale.De.toTag(), "de", b"FAIL de.toTag")) { return false }
+  if (!assertEqStr(output, AppLocale.Ru.toTag(), "ru", b"FAIL ru.toTag")) { return false }
+  if (!assertEqStr(output, AppLocale.ZhHans.toTag(), "zh-Hans", b"FAIL zhHans.toTag")) {
+    return false
+  }
+
+  // AppLocale.direction() for all 4 locales
+  if (
+    !assertBool(output, AppLocale.En.direction() == TextDirection.Ltr, b"FAIL en.direction")
+  ) {
+    return false
+  }
+  if (
+    !assertBool(output, AppLocale.De.direction() == TextDirection.Ltr, b"FAIL de.direction")
+  ) {
+    return false
+  }
+  if (
+    !assertBool(output, AppLocale.Ru.direction() == TextDirection.Ltr, b"FAIL ru.direction")
+  ) {
+    return false
+  }
+  if (
+    !assertBool(output, AppLocale.ZhHans.direction() == TextDirection.Ltr, b"FAIL zhHans.direction")
+  ) {
+    return false
+  }
+
+  // resolveAppLocale(&Locale): exact matches
+  if (
+    !assertBool(
+      output,
+      resolveAppLocale(Locale("en", "", "", "")) == AppLocale.En,
+      b"FAIL resolve en"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertBool(
+      output,
+      resolveAppLocale(Locale("de", "", "", "")) == AppLocale.De,
+      b"FAIL resolve de"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertBool(
+      output,
+      resolveAppLocale(Locale("ru", "", "", "")) == AppLocale.Ru,
+      b"FAIL resolve ru"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertBool(
+      output,
+      resolveAppLocale(Locale("zh", "Hans", "", "")) == AppLocale.ZhHans,
+      b"FAIL resolve zh-Hans"
+    )
+  ) {
+    return false
+  }
+
+  // resolveAppLocale(&Locale): regional/script fallback & unknown locale fallback
+  if (
+    !assertBool(
+      output,
+      resolveAppLocale(Locale("de", "", "AT", "")) == AppLocale.De,
+      b"FAIL resolve de-AT -> de"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertBool(
+      output,
+      resolveAppLocale(Locale("ru", "", "BY", "")) == AppLocale.Ru,
+      b"FAIL resolve ru-BY -> ru"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertBool(
+      output,
+      resolveAppLocale(Locale("zh", "Hans", "CN", "")) == AppLocale.ZhHans,
+      b"FAIL resolve zh-Hans-CN -> zh-Hans"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertBool(
+      output,
+      resolveAppLocale(Locale("zh", "Hans", "SG", "")) == AppLocale.ZhHans,
+      b"FAIL resolve zh-Hans-SG -> zh-Hans"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertBool(
+      output,
+      resolveAppLocale(Locale("fr", "", "FR", "")) == AppLocale.En,
+      b"FAIL resolve fr-FR -> en"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertBool(
+      output,
+      resolveAppLocale(Locale("zh", "", "CN", "")) == AppLocale.En,
+      b"FAIL resolve scriptless zh-CN -> en"
+    )
+  ) {
+    return false
+  }
+
+  // parseAppLocale: valid tags, unknown tags, and malformed/empty tags falling back to En
+  if (!assertBool(output, parseAppLocale("de-AT") == AppLocale.De, b"FAIL parse de-AT")) {
+    return false
+  }
+  if (!assertBool(output, parseAppLocale("ru_RU") == AppLocale.Ru, b"FAIL parse ru_RU")) {
+    return false
+  }
+  if (!assertBool(
+    output,
+    parseAppLocale("zh-Hans-CN") == AppLocale.ZhHans,
+    b"FAIL parse zh-Hans"
+  )) {
+    return false
+  }
+  if (!assertBool(output, parseAppLocale("fr-FR") == AppLocale.En, b"FAIL parse fallback -> en")) {
+    return false
+  }
+  if (!assertBool(output, parseAppLocale("") == AppLocale.En, b"FAIL parse empty -> en")) {
+    return false
+  }
+  if (!assertBool(output, parseAppLocale("123") == AppLocale.En, b"FAIL parse numeric -> en")) {
+    return false
+  }
+  if (!assertBool(
+    output,
+    parseAppLocale("en-") == AppLocale.En,
+    b"FAIL parse trailing dash -> en"
+  )) {
+    return false
+  }
+  if (
+    !assertBool(output, parseAppLocale("en--US") == AppLocale.En, b"FAIL parse empty subtag -> en")
+  ) {
+    return false
+  }
+  if (
+    !assertBool(output, parseAppLocale("de@euro") == AppLocale.En, b"FAIL parse invalid char -> en")
+  ) {
+    return false
+  }
+  if (!assertBool(output, parseAppLocale("xx-YY") == AppLocale.En, b"FAIL parse unknown -> en")) {
+    return false
+  }
+  true
+}
+
+fun testParameterizedTermsAndGenderAgreement(output: &mut Out): Bool {
+  val english = AppLocale.En
+  val german = AppLocale.De
+  val russian = AppLocale.Ru
+  val chinese = AppLocale.ZhHans
+
+  // Default `*` fallback on parameterized terms (zero FSI/PDI on terms)
+  if (!assertEqStr(output, english.brandDefault(), "CleverSync", b"FAIL en brandDefault")) {
+    return false
+  }
+  if (!assertEqStr(
+    output,
+    german.brandDefault(),
+    "der CleverSync-Dienst",
+    b"FAIL de brandDefault"
+  )) {
+    return false
+  }
+  if (!assertEqStr(output, russian.brandDefault(), "Служба CleverSync", b"FAIL ru brandDefault")) {
+    return false
+  }
+  if (!assertEqStr(output, chinese.brandDefault(), "CleverSync 同步服务", b"FAIL zh brandDefault")) {
+    return false
+  }
+
+  // Grammatical case declension (`accusative`, `genitive`, `dative`, `prepositional`)
+  if (!assertEqStr(output, english.installPrompt(), "Install CleverSync now", b"FAIL en install")) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      german.installPrompt(),
+      "Installieren Sie den CleverSync-Dienst jetzt",
+      b"FAIL de install (acc)"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      russian.installPrompt(),
+      "Установите Службу CleverSync сейчас",
+      b"FAIL ru install (acc)"
+    )
+  ) {
+    return false
+  }
+  if (!assertEqStr(output, chinese.installPrompt(), "立即安装 CleverSync 同步服务", b"FAIL zh install")) {
+    return false
+  }
+
+  if (!assertEqStr(
+    output,
+    english.settingsTitle(),
+    "Settings for CleverSync",
+    b"FAIL en settings"
+  )) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      german.settingsTitle(),
+      "Einstellungen des CleverSync-Dienstes",
+      b"FAIL de settings (gen)"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      russian.settingsTitle(),
+      "Настройки Службы CleverSync",
+      b"FAIL ru settings (gen)"
+    )
+  ) {
+    return false
+  }
+  if (!assertEqStr(output, chinese.settingsTitle(), "CleverSync 同步服务设置", b"FAIL zh settings")) {
+    return false
+  }
+
+  if (!assertEqStr(
+    output,
+    english.runningNotice(),
+    "Running with CleverSync",
+    b"FAIL en running"
+  )) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      german.runningNotice(),
+      "Läuft mit dem CleverSync-Dienst",
+      b"FAIL de running (dat)"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      russian.runningNotice(),
+      "Работает в Службе CleverSync",
+      b"FAIL ru running (prep)"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      chinese.runningNotice(),
+      "正在 CleverSync 同步服务中运行",
+      b"FAIL zh running"
+    )
+  ) {
+    return false
+  }
+
+  // Term attribute `-brand.gender` compile-time gender agreement (zero FSI/PDI)
+  if (!assertEqStr(
+    output,
+    english.brandReady(),
+    "CleverSync is ready to use.",
+    b"FAIL en brandReady"
+  )) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      german.brandReady(),
+      "der CleverSync-Dienst — er ist einsatzbereit.",
+      b"FAIL de brandReady"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      russian.brandReady(),
+      "Служба CleverSync готова к работе.",
+      b"FAIL ru brandReady"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      chinese.brandReady(),
+      "CleverSync 同步服务已准备就绪。",
+      b"FAIL zh brandReady"
+    )
+  ) {
+    return false
+  }
+  if (!assertBool(output, countFsi(german.brandReady()) == 0u64, b"FAIL zero FSI on term attr")) {
+    return false
+  }
+  if (!assertBool(output, countPdi(russian.brandReady()) == 0u64, b"FAIL zero PDI on term attr")) {
+    return false
+  }
+
+  true
+}
+
+fun testMessageCompositionAndBidiIsolation(output: &mut Out): Bool {
+  val english = AppLocale.En
+  val german = AppLocale.De
+  val russian = AppLocale.Ru
+  val chinese = AppLocale.ZhHans
+
+  // Compound message attribute ref `{ -brand }: { sync-status.ready }`:
+  // `-brand` has ZERO FSI/PDI, while `{ sync-status.ready }` has EXACTLY 1 FSI/PDI pair.
+  val englishBanner = english.syncBanner()
+  if (
+    !assertEqStr(
+      output,
+      englishBanner,
+      join2("CleverSync: ", isolate("Ready")),
+      b"FAIL en syncBanner"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertBool(
+      output,
+      countFsi(englishBanner) == 1u64 && countPdi(englishBanner) == 1u64,
+      b"FAIL en syncBanner isolate count"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      german.syncBanner(),
+      join2("der CleverSync-Dienst: ", isolate("Bereit")),
+      b"FAIL de syncBanner"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      russian.syncBanner(),
+      join2("Служба CleverSync: ", isolate("Готово")),
+      b"FAIL ru syncBanner"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      chinese.syncBanner(),
+      join2("CleverSync 同步服务：", isolate("已就绪")),
+      b"FAIL zh syncBanner"
+    )
+  ) {
+    return false
+  }
+
+  // Single-placeable alias `{ sync-status.ready }` has ZERO FSI/PDI.
+  if (!assertEqStr(output, english.syncAlias(), "Ready", b"FAIL en syncAlias")) { return false }
+  if (!assertBool(output, countFsi(english.syncAlias()) == 0u64, b"FAIL zero FSI on alias")) {
+    return false
+  }
+  if (!assertEqStr(output, german.syncAlias(), "Bereit", b"FAIL de syncAlias")) { return false }
+  if (!assertEqStr(output, russian.syncAlias(), "Готово", b"FAIL ru syncAlias")) { return false }
+  if (!assertEqStr(output, chinese.syncAlias(), "已就绪", b"FAIL zh syncAlias")) { return false }
+
+  // Transitive parameter propagation (`$user` + `$count` from `sync-status.pending`)
+  val isolatedAda = isolate("Ada")
+  val englishZero = english.userSyncSummary("Ada", 0i64)
+  if (
+    !assertEqStr(
+      output,
+      englishZero,
+      join4(isolatedAda, " has ", isolate("no pending changes"), "."),
+      b"FAIL en userSyncSummary 0"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertBool(
+      output,
+      countFsi(englishZero) == 2u64 && countPdi(englishZero) == 2u64,
+      b"FAIL en userSyncSummary 0 isolate count"
+    )
+  ) {
+    return false
+  }
+
+  val englishThree = english.userSyncSummary("Ada", 3i64)
+  if (
+    !assertEqStr(
+      output,
+      englishThree,
+      join4(isolatedAda, " has ", isolate(join2(isolate("3"), " pending changes")), "."),
+      b"FAIL en userSyncSummary 3"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertBool(
+      output,
+      countFsi(englishThree) == 3u64 && countPdi(englishThree) == 3u64,
+      b"FAIL en userSyncSummary 3 isolate count"
+    )
+  ) {
+    return false
+  }
+
+  if (
+    !assertEqStr(
+      output,
+      german.userSyncSummary("Lukas", 1i64),
+      join4(isolate("Lukas"), " hat ", isolate("1 ausstehende Änderung"), "."),
+      b"FAIL de userSyncSummary 1"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      russian.userSyncSummary("Анны", 21i64),
+      join4(
+        "У ",
+        isolate("Анны"),
+        join2(": ", isolate(join2(isolate("21"), " ожидающее изменение"))),
+        "."
+      ),
+      b"FAIL ru userSyncSummary 21 (one)"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      russian.userSyncSummary("Анны", 22i64),
+      join4(
+        "У ",
+        isolate("Анны"),
+        join2(": ", isolate(join2(isolate("22"), " ожидающих изменения"))),
+        "."
+      ),
+      b"FAIL ru userSyncSummary 22 (few)"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      chinese.userSyncSummary("小华", 4i64),
+      join4(
+        isolate("小华"),
+        " 当前有 ",
+        isolate(join2(isolate("4"), " 项待同步更改")),
+        "。"
+      ),
+      b"FAIL zh userSyncSummary 4"
+    )
+  ) {
+    return false
+  }
+
+  true
+}
+
+fun testNestedGenderAndPluralSelectors(output: &mut Out): Bool {
+  val english = AppLocale.En
+  val german = AppLocale.De
+  val russian = AppLocale.Ru
+  val chinese = AppLocale.ZhHans
+
+  // English: 3 genders x (0, 1, 5)
+  if (
+    !assertEqStr(
+      output,
+      english.sharedPhotos(SharedPhotosGender.Female, 0i64, "Ada"),
+      join2(isolate("Ada"), " has not shared any photos yet."),
+      b"FAIL en female 0"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      english.sharedPhotos(SharedPhotosGender.Female, 1i64, "Ada"),
+      join2(isolate("Ada"), " shared her photo."),
+      b"FAIL en female 1"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      english.sharedPhotos(SharedPhotosGender.Male, 4i64, "Bob"),
+      join4(isolate("Bob"), " shared his ", isolate("4"), " photos."),
+      b"FAIL en male 4"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      english.sharedPhotos(SharedPhotosGender.Other, 1i64, "Alex"),
+      join2(isolate("Alex"), " shared their photo."),
+      b"FAIL en other 1"
+    )
+  ) {
+    return false
+  }
+
+  // German: possessive pronoun gender x plural
+  if (
+    !assertEqStr(
+      output,
+      german.sharedPhotos(SharedPhotosGender.Female, 1i64, "Hannah"),
+      join2(isolate("Hannah"), " hat ihr Foto geteilt."),
+      b"FAIL de female 1"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      german.sharedPhotos(SharedPhotosGender.Male, 3i64, "Lukas"),
+      join4(isolate("Lukas"), " hat seine ", isolate("3"), " Fotos geteilt."),
+      b"FAIL de male 3"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      german.sharedPhotos(SharedPhotosGender.Other, 0i64, "Sam"),
+      join2(isolate("Sam"), " hat noch keine Fotos geteilt."),
+      b"FAIL de other 0"
+    )
+  ) {
+    return false
+  }
+
+  // Russian: past-tense verb gender x Slavic CLDR cardinal (0, 1/21 one, 2/22 few, 5/11 many)
+  if (
+    !assertEqStr(
+      output,
+      russian.sharedPhotos(SharedPhotosGender.Female, 0i64, "Анна"),
+      join2(isolate("Анна"), " ещё не загрузила фотографии."),
+      b"FAIL ru female 0"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      russian.sharedPhotos(SharedPhotosGender.Female, 21i64, "Анна"),
+      join4(isolate("Анна"), " загрузила ", isolate("21"), " фотографию."),
+      b"FAIL ru female 21 (one)"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      russian.sharedPhotos(SharedPhotosGender.Male, 2i64, "Иван"),
+      join4(isolate("Иван"), " загрузил ", isolate("2"), " фотографии."),
+      b"FAIL ru male 2 (few)"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      russian.sharedPhotos(SharedPhotosGender.Male, 11i64, "Иван"),
+      join4(isolate("Иван"), " загрузил ", isolate("11"), " фотографий."),
+      b"FAIL ru male 11 (many)"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      russian.sharedPhotos(SharedPhotosGender.Other, 5i64, "Саша"),
+      join4(isolate("Саша"), " загрузили ", isolate("5"), " фотографий."),
+      b"FAIL ru other 5 (many)"
+    )
+  ) {
+    return false
+  }
+
+  // Simplified Chinese: gender pronoun x [0] exact vs *[other]
+  if (
+    !assertEqStr(
+      output,
+      chinese.sharedPhotos(SharedPhotosGender.Female, 0i64, "林梅"),
+      join2(isolate("林梅"), " 尚未分享任何照片。"),
+      b"FAIL zh female 0"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      chinese.sharedPhotos(SharedPhotosGender.Female, 6i64, "林梅"),
+      join4(isolate("林梅"), " 分享了她的 ", isolate("6"), " 张照片。"),
+      b"FAIL zh female 6"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      chinese.sharedPhotos(SharedPhotosGender.Male, 2i64, "陈宇"),
+      join4(isolate("陈宇"), " 分享了他的 ", isolate("2"), " 张照片。"),
+      b"FAIL zh male 2"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      chinese.sharedPhotos(SharedPhotosGender.Other, 9i64, "小华"),
+      join4(isolate("小华"), " 分享了 ", isolate("9"), " 张照片。"),
+      b"FAIL zh other 9"
+    )
+  ) {
+    return false
+  }
+
+  true
+}
+
+fun testSyncStatusDirectApis(output: &mut Out): Bool {
+  val english = AppLocale.En
+  val german = AppLocale.De
+  val russian = AppLocale.Ru
+  val chinese = AppLocale.ZhHans
+
+  // AppLocale.syncStatusReady() for all 4 locales
+  val englishReady = english.syncStatusReady()
+  val germanReady = german.syncStatusReady()
+  val russianReady = russian.syncStatusReady()
+  val chineseReady = chinese.syncStatusReady()
+  if (!assertEqStr(output, englishReady, "Ready", b"FAIL en syncStatusReady")) { return false }
+  if (!assertEqStr(output, germanReady, "Bereit", b"FAIL de syncStatusReady")) { return false }
+  if (!assertEqStr(output, russianReady, "Готово", b"FAIL ru syncStatusReady")) { return false }
+  if (!assertEqStr(output, chineseReady, "已就绪", b"FAIL zh syncStatusReady")) { return false }
+  if (
+    !assertBool(
+      output,
+      countFsi(englishReady) == 0u64 && countPdi(englishReady) == 0u64,
+      b"FAIL zero FSI/PDI on syncStatusReady"
+    )
+  ) {
+    return false
+  }
+
+  // AppLocale.syncStatusPending(count) across plural boundary counts (0, 1, 2, 5, 11, 21)
+  // English
+  val englishPending0 = english.syncStatusPending(0i64)
+  val englishPending1 = english.syncStatusPending(1i64)
+  val englishPending2 = english.syncStatusPending(2i64)
+  val englishPending5 = english.syncStatusPending(5i64)
+  val englishPending11 = english.syncStatusPending(11i64)
+  val englishPending21 = english.syncStatusPending(21i64)
+  if (!assertEqStr(
+    output,
+    englishPending0,
+    "no pending changes",
+    b"FAIL en pending 0"
+  )) { return false }
+  if (!assertBool(
+    output,
+    countFsi(englishPending0) == 0u64 && countPdi(englishPending0) == 0u64,
+    b"FAIL en pending 0 iso"
+  )) {
+    return false
+  }
+  if (!assertEqStr(
+    output,
+    englishPending1,
+    "1 pending change",
+    b"FAIL en pending 1"
+  )) { return false }
+  if (!assertBool(
+    output,
+    countFsi(englishPending1) == 0u64 && countPdi(englishPending1) == 0u64,
+    b"FAIL en pending 1 iso"
+  )) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      englishPending2,
+      join2(isolate("2"), " pending changes"),
+      b"FAIL en pending 2"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertBool(
+      output,
+      countFsi(englishPending2) == 1u64 && countPdi(englishPending2) == 1u64 &&
+        startsWithFsi(englishPending2),
+      b"FAIL en pending 2 iso"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      englishPending5,
+      join2(isolate("5"), " pending changes"),
+      b"FAIL en pending 5"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      englishPending11,
+      join2(isolate("11"), " pending changes"),
+      b"FAIL en pending 11"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      englishPending21,
+      join2(isolate("21"), " pending changes"),
+      b"FAIL en pending 21"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertBool(
+      output,
+      countFsi(englishPending21) == 1u64 && countPdi(englishPending21) == 1u64 &&
+        startsWithFsi(englishPending21),
+      b"FAIL en pending 21 iso"
+    )
+  ) {
+    return false
+  }
+
+  // German
+  val germanPending0 = german.syncStatusPending(0i64)
+  val germanPending1 = german.syncStatusPending(1i64)
+  val germanPending2 = german.syncStatusPending(2i64)
+  val germanPending5 = german.syncStatusPending(5i64)
+  val germanPending11 = german.syncStatusPending(11i64)
+  val germanPending21 = german.syncStatusPending(21i64)
+  if (!assertEqStr(output, germanPending0, "keine ausstehenden Änderungen", b"FAIL de pending 0")) {
+    return false
+  }
+  if (!assertBool(
+    output,
+    countFsi(germanPending0) == 0u64 && countPdi(germanPending0) == 0u64,
+    b"FAIL de pending 0 iso"
+  )) {
+    return false
+  }
+  if (!assertEqStr(
+    output,
+    germanPending1,
+    "1 ausstehende Änderung",
+    b"FAIL de pending 1"
+  )) { return false }
+  if (!assertBool(
+    output,
+    countFsi(germanPending1) == 0u64 && countPdi(germanPending1) == 0u64,
+    b"FAIL de pending 1 iso"
+  )) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      germanPending2,
+      join2(isolate("2"), " ausstehende Änderungen"),
+      b"FAIL de pending 2"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertBool(
+      output,
+      countFsi(germanPending2) == 1u64 && countPdi(germanPending2) == 1u64 &&
+        startsWithFsi(germanPending2),
+      b"FAIL de pending 2 iso"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      germanPending5,
+      join2(isolate("5"), " ausstehende Änderungen"),
+      b"FAIL de pending 5"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      germanPending11,
+      join2(isolate("11"), " ausstehende Änderungen"),
+      b"FAIL de pending 11"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      germanPending21,
+      join2(isolate("21"), " ausstehende Änderungen"),
+      b"FAIL de pending 21"
+    )
+  ) {
+    return false
+  }
+
+  // Russian (Slavic cardinal rules: 0 exact, 1/21 -> One, 2 -> Few, 5/11 -> Many)
+  val russianPending0 = russian.syncStatusPending(0i64)
+  val russianPending1 = russian.syncStatusPending(1i64)
+  val russianPending2 = russian.syncStatusPending(2i64)
+  val russianPending5 = russian.syncStatusPending(5i64)
+  val russianPending11 = russian.syncStatusPending(11i64)
+  val russianPending21 = russian.syncStatusPending(21i64)
+  if (!assertEqStr(
+    output,
+    russianPending0,
+    "нет ожидающих изменений",
+    b"FAIL ru pending 0"
+  )) { return false }
+  if (!assertBool(
+    output,
+    countFsi(russianPending0) == 0u64 && countPdi(russianPending0) == 0u64,
+    b"FAIL ru pending 0 iso"
+  )) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      russianPending1,
+      join2(isolate("1"), " ожидающее изменение"),
+      b"FAIL ru pending 1 (one)"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertBool(
+      output,
+      countFsi(russianPending1) == 1u64 && countPdi(russianPending1) == 1u64 &&
+        startsWithFsi(russianPending1),
+      b"FAIL ru pending 1 iso"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      russianPending2,
+      join2(isolate("2"), " ожидающих изменения"),
+      b"FAIL ru pending 2 (few)"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      russianPending5,
+      join2(isolate("5"), " ожидающих изменений"),
+      b"FAIL ru pending 5 (many)"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      russianPending11,
+      join2(isolate("11"), " ожидающих изменений"),
+      b"FAIL ru pending 11 (many)"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertEqStr(
+      output,
+      russianPending21,
+      join2(isolate("21"), " ожидающее изменение"),
+      b"FAIL ru pending 21 (one)"
+    )
+  ) {
+    return false
+  }
+  if (
+    !assertBool(
+      output,
+      countFsi(russianPending21) == 1u64 && countPdi(russianPending21) == 1u64 &&
+        startsWithFsi(russianPending21),
+      b"FAIL ru pending 21 iso"
+    )
+  ) {
+    return false
+  }
+
+  // Simplified Chinese
+  val chinesePending0 = chinese.syncStatusPending(0i64)
+  val chinesePending1 = chinese.syncStatusPending(1i64)
+  val chinesePending2 = chinese.syncStatusPending(2i64)
+  val chinesePending5 = chinese.syncStatusPending(5i64)
+  val chinesePending11 = chinese.syncStatusPending(11i64)
+  val chinesePending21 = chinese.syncStatusPending(21i64)
+  if (!assertEqStr(output, chinesePending0, "没有待同步更改", b"FAIL zh pending 0")) { return false }
+  if (!assertBool(
+    output,
+    countFsi(chinesePending0) == 0u64 && countPdi(chinesePending0) == 0u64,
+    b"FAIL zh pending 0 iso"
+  )) {
+    return false
+  }
+  if (!assertEqStr(output, chinesePending1, join2(isolate("1"), " 项待同步更改"), b"FAIL zh pending 1")) {
+    return false
+  }
+  if (
+    !assertBool(
+      output,
+      countFsi(chinesePending1) == 1u64 && countPdi(chinesePending1) == 1u64 &&
+        startsWithFsi(chinesePending1),
+      b"FAIL zh pending 1 iso"
+    )
+  ) {
+    return false
+  }
+  if (!assertEqStr(output, chinesePending2, join2(isolate("2"), " 项待同步更改"), b"FAIL zh pending 2")) {
+    return false
+  }
+  if (!assertEqStr(output, chinesePending5, join2(isolate("5"), " 项待同步更改"), b"FAIL zh pending 5")) {
+    return false
+  }
+  if (!assertEqStr(
+    output,
+    chinesePending11,
+    join2(isolate("11"), " 项待同步更改"),
+    b"FAIL zh pending 11"
+  )) {
+    return false
+  }
+  if (!assertEqStr(
+    output,
+    chinesePending21,
+    join2(isolate("21"), " 项待同步更改"),
+    b"FAIL zh pending 21"
+  )) {
+    return false
+  }
+
+  true
+}
+
+fun main(io: Io): U8 {
+  if (!testLocaleResolution(io.out)) { return 1u8 }
+  if (!testParameterizedTermsAndGenderAgreement(io.out)) { return 1u8 }
+  if (!testSyncStatusDirectApis(io.out)) { return 1u8 }
+  if (!testMessageCompositionAndBidiIsolation(io.out)) { return 1u8 }
+  if (!testNestedGenderAndPluralSelectors(io.out)) { return 1u8 }
+
+  io.out.println(b"ok example.l2 l2_e2e_test")
+  0u8
+}

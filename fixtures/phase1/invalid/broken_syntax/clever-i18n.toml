@@ -1,0 +1,7 @@
+[i18n]
+default_locale = "en"
+locales = ["en"]
+locales_dir = "locales"
+
+[codegen]
+output = "l10n.clvr"

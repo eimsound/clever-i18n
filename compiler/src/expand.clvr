@@ -1,0 +1,1218 @@
+package i18n.compiler
+
+// Compile-time partial evaluator: parameterized term expansion and memoized message DAG analysis
+// (`E3001`/`E3002`/`E3005`/`E3006`/`E3007`/`E3008`). Message references are analyzed once per
+// locale and preserved as `InlinedElement.MessageRef` calls instead of being expanded inline,
+// except for small static messages (and static messages inside term-attribute selectors).
+
+private partial fun buildScopedAnnotations(
+  inlinedArena: &InlinedArena,
+  ownAnnotations: &MessageAnnotations,
+  propagated: &MessageAnnotations,
+  patternIndex: U64,
+  localeTag: &String,
+  hasFile: Bool,
+  file: &String,
+): MessageAnnotations {
+  if (
+    ownAnnotations.parameters.len == 0u64 &&
+      ownAnnotations.pluralKinds.len == 0u64 &&
+      !ownAnnotations.hasDefaultPlural &&
+      propagated.parameters.len == 0u64 &&
+      propagated.pluralKinds.len == 0u64
+  ) {
+    return messageAnnotationsEmpty()
+  }
+  var scoped = scopeMessageAnnotations(inlinedArena, ownAnnotations, propagated, patternIndex)
+  var ignored = diagnosticsNew()
+  mergePropagatedAnnotations(
+    scoped,
+    propagated,
+    localeTag,
+    hasFile,
+    file,
+    false,
+    zeroSpan(),
+    ignored,
+  )
+  scoped
+}
+
+private partial fun expandMessageEntry(
+  state: &mut ExpanderState,
+  graph: &LocaleGraph,
+  catalogs: &Buf<LocaleCatalog>,
+  raw: &RawArena,
+  inlinedArena: &mut InlinedArena,
+  name: &String,
+  hasAttribute: Bool,
+  attribute: &String,
+  referenceHasFile: Bool,
+  referenceFile: &String,
+  referenceSpan: SourceSpan,
+  diagnostics: &mut Diagnostics,
+): U64? {
+  val nodeKey = formatMessageNode(name, hasAttribute, attribute)
+  if (
+    !checkCycleAndDepth(
+      state,
+      nodeKey,
+      false,
+      referenceHasFile,
+      referenceFile,
+      referenceSpan,
+      diagnostics,
+    )
+  ) {
+    return null
+  }
+
+  val cacheHitOption = strIndexGet(state.messageCacheIndex, nodeKey)
+  when (cacheHitOption) {
+    is Some -> {
+      val cacheIndex = cacheHitOption.value
+      val cachedDepth = state.messageCache[cacheIndex].maximumReferenceDepth
+      if (state.visiting.len + cachedDepth >= MAX_EXPANSION_DEPTH) {
+        reportExpansionDepthExceeded(
+          state,
+          nodeKey,
+          referenceHasFile,
+          referenceFile,
+          referenceSpan,
+          diagnostics,
+        )
+        return null
+      }
+      val childDepth = 1u64 + cachedDepth
+      if (childDepth > state.maximumDepthSeen) { state.maximumDepthSeen = childDepth }
+      state.placeables =
+        saturatingAddPlaceables(state.placeables, state.messageCache[cacheIndex].worstPlaceables)
+      if (state.limitPlaceables && state.placeables > MAX_PLACEABLES) {
+        state.tooManyPlaceables = true
+        state.stopped = true
+        return null
+      }
+      return Some(cacheIndex)
+    }
+    None -> {}
+  }
+
+  val lookup = findMessageEntry(state, graph, catalogs, name, hasAttribute, attribute)
+  val (localeIndex, messageIndex, lookupPatternIndex, lookupLanguage) = when (lookup) {
+    is MsgLookupRes.Found ->
+      (lookup.localeIndex, lookup.messageIndex, lookup.patternIndex, lookup.language.share())
+    is MsgLookupRes.AttributeOnly -> {
+      val help = if (lookup.firstAvailableAttribute.len > 0u64) {
+        "message `$name` only defines attributes; reference `$name.${lookup.firstAvailableAttribute}` instead"
+      } else {
+        "add a value pattern to message `$name`"
+      }
+      diagnostics.push(
+        diagError(
+          DiagCode.E3001,
+          "message `$name` has no value pattern in locale `${state.localeTag}`",
+        )
+          .withOptFile(referenceHasFile, referenceFile.share())
+          .withSpan(referenceSpan)
+          .withHelp(help),
+      )
+      return null
+    }
+    MsgLookupRes.MissingAttr -> {
+      diagnostics.push(
+        diagError(
+          DiagCode.E3001,
+          "unknown message attribute `$name.$attribute` in locale `${state.localeTag}`",
+        )
+          .withOptFile(referenceHasFile, referenceFile.share())
+          .withSpan(referenceSpan)
+          .withHelp(
+            "define `.$attribute = ...` on message `$name` in locale `${state.localeTag}` or one of its fallback locales",
+          ),
+      )
+      return null
+    }
+    MsgLookupRes.MissingMsg -> {
+      val target = formatMessageNode(name, hasAttribute, attribute)
+      diagnostics.push(
+        diagError(
+          DiagCode.E3001,
+          "unknown message reference `$target` in locale `${state.localeTag}`",
+        )
+          .withOptFile(referenceHasFile, referenceFile.share())
+          .withSpan(referenceSpan)
+          .withHelp(
+            "define `$name = ...` in locale `${state.localeTag}` or one of its fallback locales",
+          ),
+      )
+      return null
+    }
+  }
+
+  val localeHasFile = catalogs[localeIndex].messages[messageIndex].hasFile
+  val localeFile = catalogs[localeIndex].messages[messageIndex].file.share()
+  val ownAnnotations =
+    cloneMessageAnns(catalogs[localeIndex].messages[messageIndex].message.annotations)
+  val site = PatternSite(
+    localeHasFile,
+    localeFile.share(),
+    lookupLanguage,
+    messageScope(),
+    ownAnnotations.hasDefaultPlural,
+    ownAnnotations.defaultPluralKind,
+  )
+
+  val savedPlaceables = state.placeables
+  val savedLimit = state.limitPlaceables
+  val savedTooMany = state.tooManyPlaceables
+  val savedStopped = state.stopped
+  val savedMaximumDepth = state.maximumDepthSeen
+  val savedDepthOrCycle = state.depthOrCycleHit
+
+  state.placeables = 0u64
+  state.limitPlaceables = true
+  state.tooManyPlaceables = false
+  state.stopped = false
+  state.maximumDepthSeen = 0u64
+  state.depthOrCycleHit = false
+
+  pushVisiting(state, nodeKey.share(), false)
+  val output = expandPattern(
+    state,
+    graph,
+    catalogs,
+    raw,
+    inlinedArena,
+    lookupPatternIndex,
+    site,
+    true,
+    diagnostics,
+  )
+  popVisiting(state)
+
+  val targetWorst = if (state.tooManyPlaceables) { MAX_PLACEABLES + 1u64 } else { state.placeables }
+  val targetDepth = state.maximumDepthSeen
+  val targetStopped = state.stopped
+  val targetDepthOrCycle = state.depthOrCycleHit
+
+  var ownCombined = cloneMessageAnns(ownAnnotations)
+  mergePropagatedAnnotations(
+    ownCombined,
+    output.propagatedAnnotations,
+    state.localeTag,
+    localeHasFile,
+    localeFile,
+    false,
+    zeroSpan(),
+    diagnostics,
+  )
+  val scopedCombined = buildScopedAnnotations(
+    inlinedArena,
+    ownAnnotations,
+    output.propagatedAnnotations,
+    output.patternIndex,
+    state.localeTag,
+    localeHasFile,
+    localeFile,
+  )
+
+  var hasStatic = false
+  var staticRange = ArenaRange(0u64, 0u64)
+  if (!targetStopped) {
+    val staticOption = staticTextRange(inlinedArena, output.patternIndex)
+    when (staticOption) {
+      is Some -> {
+        hasStatic = true
+        staticRange = staticOption.value
+      }
+      None -> {}
+    }
+  }
+
+  val cacheIndex = state.messageCache.len
+  state.messageCache.push(
+    MemoMessageEntry(
+      output.patternIndex,
+      localeIndex,
+      targetWorst,
+      targetDepth,
+      hasStatic,
+      staticRange,
+      ownCombined,
+      scopedCombined,
+      output.usedDefaultPlural,
+      targetStopped,
+    ),
+  )
+  if (!targetDepthOrCycle) {
+    strIndexInsert(state.messageCacheIndex, nodeKey, cacheIndex)
+  }
+
+  state.placeables = saturatingAddPlaceables(savedPlaceables, targetWorst)
+  state.limitPlaceables = savedLimit
+  state.tooManyPlaceables = savedTooMany
+  state.stopped = savedStopped
+  val childDepth = 1u64 + targetDepth
+  state.maximumDepthSeen =
+    if (childDepth > savedMaximumDepth) { childDepth } else { savedMaximumDepth }
+  state.depthOrCycleHit = savedDepthOrCycle || targetDepthOrCycle
+
+  if (state.limitPlaceables && state.placeables > MAX_PLACEABLES) {
+    state.tooManyPlaceables = true
+    state.stopped = true
+    return null
+  }
+  Some(cacheIndex)
+}
+
+internal partial fun expandTermEntry(
+  state: &mut ExpanderState,
+  graph: &LocaleGraph,
+  catalogs: &Buf<LocaleCatalog>,
+  raw: &RawArena,
+  inlinedArena: &mut InlinedArena,
+  name: &String,
+  hasAttribute: Bool,
+  attribute: &String,
+  arguments: &Buf<RawNamedArg>,
+  referenceHasFile: Bool,
+  referenceFile: &String,
+  referenceSpan: SourceSpan,
+  allowUnboundVariable: Bool,
+  needStaticText: Bool,
+  diagnostics: &mut Diagnostics,
+): ExpandedOutput? {
+  val termEnvironment = buildTermEnv(arguments)
+  val nodeKey = formatTermNode(name, hasAttribute, attribute, termEnvironment)
+  if (
+    !checkCycleAndDepth(
+      state,
+      nodeKey,
+      true,
+      referenceHasFile,
+      referenceFile,
+      referenceSpan,
+      diagnostics,
+    )
+  ) {
+    return null
+  }
+  if (allowUnboundVariable) {
+    val probedOption = strIndexGet(state.probedTerms, nodeKey)
+    when (probedOption) {
+      is Some -> {
+        val probedDepth = probedOption.value
+        if (state.visiting.len + probedDepth >= MAX_EXPANSION_DEPTH) {
+          reportExpansionDepthExceeded(
+            state,
+            nodeKey,
+            referenceHasFile,
+            referenceFile,
+            referenceSpan,
+            diagnostics,
+          )
+          return null
+        }
+        val childDepth = 1u64 + probedDepth
+        if (childDepth > state.maximumDepthSeen) { state.maximumDepthSeen = childDepth }
+        return null
+      }
+      None -> {}
+    }
+  }
+
+  val lookup = findTermEntry(state, graph, catalogs, name, hasAttribute, attribute)
+  val (localeIndex, termIndex, lookupPatternIndex, lookupLanguage) = when (lookup) {
+    is TermLookupRes.Found ->
+      (lookup.localeIndex, lookup.termIndex, lookup.patternIndex, lookup.language.share())
+    TermLookupRes.MissingAttr -> {
+      diagnostics.push(
+        diagError(
+          DiagCode.E3001,
+          "unknown term attribute `-$name.$attribute` in locale `${state.localeTag}`",
+        )
+          .withOptFile(referenceHasFile, referenceFile.share())
+          .withSpan(referenceSpan)
+          .withHelp(
+            "define `.$attribute = ...` on term `-$name` in locale `${state.localeTag}` or one of its fallback locales",
+          ),
+      )
+      return null
+    }
+    TermLookupRes.MissingTerm -> {
+      val target = if (hasAttribute) { "-$name.$attribute" } else { "-$name" }
+      diagnostics.push(
+        diagError(DiagCode.E3001, "unknown term reference `$target` in locale `${state.localeTag}`")
+          .withOptFile(referenceHasFile, referenceFile.share())
+          .withSpan(referenceSpan)
+          .withHelp(
+            "define `-$name = ...` in locale `${state.localeTag}` or one of its fallback locales",
+          ),
+      )
+      return null
+    }
+  }
+
+  val visitedKey = if (hasAttribute) { "$name.$attribute" } else { name.share() }
+  strIndexInsertSet(state.visitedTerms, visitedKey)
+
+  val termLabel = if (hasAttribute) { "-$name.$attribute" } else { "-$name" }
+  val scope = EvalScope(true, termLabel, termEnvironment, allowUnboundVariable, needStaticText)
+  val localeHasFile = catalogs[localeIndex].terms[termIndex].hasFile
+  val localeFile = catalogs[localeIndex].terms[termIndex].file.share()
+  val site = PatternSite(
+    localeHasFile,
+    localeFile,
+    lookupLanguage,
+    scope,
+    false,
+    PluralKind.Cardinal,
+  )
+
+  val savedMaximumDepth = state.maximumDepthSeen
+  state.maximumDepthSeen = 0u64
+
+  // A term's expansion is spliced into what references it (or only read), so its text is not
+  // worth sharing.
+  pushVisiting(state, nodeKey.share(), true)
+  val output = expandPattern(
+    state,
+    graph,
+    catalogs,
+    raw,
+    inlinedArena,
+    lookupPatternIndex,
+    site,
+    false,
+    diagnostics,
+  )
+  popVisiting(state)
+
+  val termDepth = state.maximumDepthSeen
+  val childDepth = 1u64 + termDepth
+  state.maximumDepthSeen =
+    if (childDepth > savedMaximumDepth) { childDepth } else { savedMaximumDepth }
+  if (allowUnboundVariable && !state.depthOrCycleHit) {
+    strIndexInsert(state.probedTerms, nodeKey, termDepth)
+  }
+  Some(output)
+}
+
+private fun pushMissingTermArg(
+  state: &ExpanderState,
+  argumentName: &String,
+  span: SourceSpan,
+  site: &PatternSite,
+  hasHelp: Bool,
+  diagnostics: &mut Diagnostics,
+) {
+  if (site.scope.allowUnboundVariable) { return }
+  val label = site.scope.termLabel.share()
+  var diagnostic = diagError(
+    DiagCode.E3006,
+    "missing required term argument `\$$argumentName` when expanding `$label` in locale `${state.localeTag}`",
+  )
+    .withOptFile(site.hasFile, site.file.share())
+    .withSpan(span)
+  if (hasHelp) {
+    diagnostic = diagnostic.withHelp(
+      "pass `$argumentName: ...` when invoking `$label(...)`, or use `\$$argumentName` in a select expression with a `*` default variant",
+    )
+  }
+  diagnostics.push(diagnostic)
+}
+
+private fun expandVarRef(
+  state: &ExpanderState,
+  inlinedArena: &mut InlinedArena,
+  name: &String,
+  span: SourceSpan,
+  site: &PatternSite,
+  output: &mut PatternBuilder,
+  diagnostics: &mut Diagnostics,
+) {
+  if (!site.scope.isTerm) {
+    output.add(inlinedArena, InlinedElement.VarRef(name.share(), span))
+    return
+  }
+  val environmentIndexOption = strIndexGet(site.scope.environment.keys, name)
+  when (environmentIndexOption) {
+    is Some -> {
+      val literal = cloneRawLiteral(site.scope.environment.values[environmentIndexOption.value])
+      when (literal) {
+        is RawLiteral.Str -> output.addText(literal.value.utf8)
+        is RawLiteral.Num -> output.addText(literal.raw.utf8)
+      }
+    }
+    None -> pushMissingTermArg(state, name, span, site, true, diagnostics)
+  }
+}
+
+// Emits a message reference: small static messages (and static messages inside term-attribute
+// selectors) are inlined as text; dynamic or large static messages become `MessageRef` calls.
+private fun emitMessageRef(
+  state: &ExpanderState,
+  inlinedArena: &mut InlinedArena,
+  nodeKey: String,
+  cacheIndex: U64,
+  referenceSpan: SourceSpan,
+  isCompound: Bool,
+  site: &PatternSite,
+  output: &mut PatternBuilder,
+  diagnostics: &mut Diagnostics,
+) {
+  mergePropagatedAnnotations(
+    output.propagated,
+    state.messageCache[cacheIndex].scopedPropagatedAnnotations,
+    state.localeTag,
+    site.hasFile,
+    site.file,
+    true,
+    referenceSpan,
+    diagnostics,
+  )
+  val isolates = state.useIsolating && isCompound
+  val staticRange = state.messageCache[cacheIndex].staticRange
+  val staticLength = staticRange.end - staticRange.start
+  val inlineStatic =
+    state.messageCache[cacheIndex].hasStaticText &&
+    (site.scope.needStaticText || staticLength <= INLINE_STATIC_MAX_BYTES)
+  if (inlineStatic) {
+    if (!isolates) {
+      if (staticLength > 0u64) {
+        output.addText(inlinedArena.text.sub(staticRange.start, staticLength).toBuf())
+      }
+    } else if (staticLength > 0u64) {
+      val isolated =
+        wrapFsiPdi(sliceStringBytes(inlinedArena.text, staticRange.start, staticRange.end))
+      output.addText(isolated.utf8)
+    }
+    return
+  }
+  val referenceIndex = inlinedArena.addMessageRef(
+    InlinedMessageRef(
+      nodeKey,
+      state.messageCache[cacheIndex].targetLocaleIndex,
+      state.messageCache[cacheIndex].patternIndex,
+      isolates,
+      referenceSpan,
+    ),
+  )
+  output.add(inlinedArena, InlinedElement.MessageRef(referenceIndex))
+}
+
+// Resolves the first argument of `NUMBER(...)`, or `null` when it has no usable value.
+private fun resolveNumberArg(
+  state: &ExpanderState,
+  argument: &RawFunctionArg,
+  site: &PatternSite,
+  diagnostics: &mut Diagnostics,
+): InlinedNumberArg? = when (argument) {
+  is RawFunctionArg.NumberLiteral -> Some(InlinedNumberArg.Literal(argument.value, argument.span))
+  is RawFunctionArg.VarRef -> {
+    if (!site.scope.isTerm) {
+      return Some(InlinedNumberArg.VarRef(argument.name.share(), argument.span))
+    }
+    val environmentIndexOption = strIndexGet(site.scope.environment.keys, argument.name)
+    when (environmentIndexOption) {
+      is Some -> {
+        val literal = cloneRawLiteral(site.scope.environment.values[environmentIndexOption.value])
+        when (literal) {
+          is RawLiteral.Num -> Some(InlinedNumberArg.Literal(literal.value, argument.span))
+          is RawLiteral.Str -> {
+            diagnostics.push(
+              diagError(
+                DiagCode.E3008,
+                "`NUMBER(...)` argument `\$${argument.name}` in term `${site.scope.termLabel}` resolved to a string literal; expected a number",
+              )
+                .withOptFile(site.hasFile, site.file.share())
+                .withSpan(argument.span),
+            )
+            null
+          }
+        }
+      }
+      None -> {
+        pushMissingTermArg(state, argument.name, argument.span, site, false, diagnostics)
+        null
+      }
+    }
+  }
+}
+
+private fun expandNumberCall(
+  state: &ExpanderState,
+  inlinedArena: &mut InlinedArena,
+  argument: &RawFunctionArg,
+  options: &Buf<RawNamedArg>,
+  callSpan: SourceSpan,
+  site: &PatternSite,
+  output: &mut PatternBuilder,
+  diagnostics: &mut Diagnostics,
+) {
+  val optionsOption = validateNumberOptions(options, callSpan, site.hasFile, site.file, diagnostics)
+  val argumentOption = resolveNumberArg(state, argument, site, diagnostics)
+  when (optionsOption) {
+    is Some -> when (argumentOption) {
+      is Some -> {
+        val formatIndex = inlinedArena.addNumberFormat(
+          InlinedNumberFormat(
+            cloneInlinedNumArg(argumentOption.value),
+            cloneNumberOptions(optionsOption.value),
+            callSpan,
+          ),
+        )
+        output.add(inlinedArena, InlinedElement.FormatNumber(formatIndex))
+      }
+      None -> {}
+    }
+    None -> {}
+  }
+}
+
+private fun expandDateTimeCall(
+  state: &ExpanderState,
+  inlinedArena: &mut InlinedArena,
+  argument: &RawFunctionArg,
+  options: &Buf<RawNamedArg>,
+  callSpan: SourceSpan,
+  site: &PatternSite,
+  output: &mut PatternBuilder,
+  diagnostics: &mut Diagnostics,
+) {
+  val optionsOption = validateDateTimeOptions(options, site.hasFile, site.file, diagnostics)
+  when (argument) {
+    is RawFunctionArg.VarRef -> {
+      if (!site.scope.isTerm) {
+        when (optionsOption) {
+          is Some -> {
+            val formatIndex = inlinedArena.addDateTimeFormat(
+              InlinedDateTimeFormat(
+                argument.name.share(),
+                argument.span,
+                optionsOption.value,
+                callSpan,
+              ),
+            )
+            output.add(inlinedArena, InlinedElement.FormatDateTime(formatIndex))
+          }
+          None -> {}
+        }
+      } else if (strIndexContains(site.scope.environment.keys, argument.name)) {
+        diagnostics.push(
+          diagError(
+            DiagCode.E3008,
+            "`DATETIME(...)` in term `${site.scope.termLabel}` cannot accept literal term argument `\$${argument.name}`",
+          )
+            .withOptFile(site.hasFile, site.file.share())
+            .withSpan(argument.span),
+        )
+      } else {
+        pushMissingTermArg(state, argument.name, argument.span, site, false, diagnostics)
+      }
+    }
+    is RawFunctionArg.NumberLiteral -> {
+      diagnostics.push(
+        diagError(
+          DiagCode.E3008,
+          "first argument to `DATETIME(...)` must be a variable reference (`\$date`)",
+        )
+          .withOptFile(site.hasFile, site.file.share())
+          .withSpan(argument.span),
+      )
+    }
+  }
+}
+
+private partial fun expandRawExpr(
+  state: &mut ExpanderState,
+  graph: &LocaleGraph,
+  catalogs: &Buf<LocaleCatalog>,
+  raw: &RawArena,
+  inlinedArena: &mut InlinedArena,
+  expression: &RawExpr,
+  placeableSpan: SourceSpan,
+  isCompound: Bool,
+  site: &PatternSite,
+  output: &mut PatternBuilder,
+  diagnostics: &mut Diagnostics,
+) {
+  when (expression) {
+    is RawExpr.StringLiteral -> output.addText(expression.value.utf8)
+    is RawExpr.NumberLiteral -> output.addText(expression.raw.utf8)
+    is RawExpr.VarRef ->
+      expandVarRef(state, inlinedArena, expression.name, expression.span, site, output, diagnostics)
+    is RawExpr.TermRef -> {
+      val childOption = expandTermEntry(
+        state,
+        graph,
+        catalogs,
+        raw,
+        inlinedArena,
+        expression.name,
+        expression.hasAttribute,
+        expression.attribute,
+        expression.arguments,
+        site.hasFile,
+        site.file,
+        expression.span,
+        site.scope.allowUnboundVariable,
+        site.scope.needStaticText,
+        diagnostics,
+      )
+      when (childOption) {
+        is Some -> {
+          output.splice(inlinedArena, childOption.value.patternIndex)
+          mergePropagatedAnnotations(
+            output.propagated,
+            childOption.value.propagatedAnnotations,
+            state.localeTag,
+            site.hasFile,
+            site.file,
+            true,
+            expression.span,
+            diagnostics,
+          )
+        }
+        None -> {}
+      }
+    }
+    is RawExpr.MessageRef -> {
+      val nodeKey =
+        formatMessageNode(expression.name, expression.hasAttribute, expression.attribute)
+      val cacheOption = expandMessageEntry(
+        state,
+        graph,
+        catalogs,
+        raw,
+        inlinedArena,
+        expression.name,
+        expression.hasAttribute,
+        expression.attribute,
+        site.hasFile,
+        site.file,
+        expression.span,
+        diagnostics,
+      )
+      when (cacheOption) {
+        is Some -> emitMessageRef(
+          state,
+          inlinedArena,
+          nodeKey,
+          cacheOption.value,
+          expression.span,
+          isCompound,
+          site,
+          output,
+          diagnostics,
+        )
+        None -> {}
+      }
+    }
+    is RawExpr.FunctionCall -> when (expression.function) {
+      BuiltinFunction.Number -> expandNumberCall(
+        state,
+        inlinedArena,
+        expression.argument,
+        expression.options,
+        expression.span,
+        site,
+        output,
+        diagnostics,
+      )
+      BuiltinFunction.DateTime -> expandDateTimeCall(
+        state,
+        inlinedArena,
+        expression.argument,
+        expression.options,
+        expression.span,
+        site,
+        output,
+        diagnostics,
+      )
+    }
+    is RawExpr.Select -> expandSelectExpr(
+      state,
+      graph,
+      catalogs,
+      raw,
+      inlinedArena,
+      raw.selectors[expression.selectorIndex],
+      expression.variants,
+      expression.span,
+      placeableSpan,
+      site,
+      output,
+      diagnostics,
+    )
+  }
+}
+
+internal partial fun expandPattern(
+  state: &mut ExpanderState,
+  graph: &LocaleGraph,
+  catalogs: &Buf<LocaleCatalog>,
+  raw: &RawArena,
+  inlinedArena: &mut InlinedArena,
+  patternIndex: U64,
+  site: &PatternSite,
+  shareText: Bool,
+  diagnostics: &mut Diagnostics,
+): ExpandedOutput {
+  val rawElements = raw.patterns[patternIndex].elements.share()
+  val patternSpan = raw.patterns[patternIndex].span
+  var output = patternBuilderNew(rawElements.len, shareText)
+  val isCompound = rawElements.len > 1u64
+
+  for (i in 0u64 until rawElements.len) {
+    if (state.stopped) { break }
+    // Lowering keeps every Fluent placeable as an expression, even `{ "literal" }`, and flattens
+    // a nested `{ { $x } }` into one, so each non-text element is one placeable to Fluent.
+    if (rawElements[i].isText) {
+      output.addText(rawElements[i].text.utf8)
+    } else if (countPlaceable(state)) {
+      expandRawExpr(
+        state,
+        graph,
+        catalogs,
+        raw,
+        inlinedArena,
+        raw.expressions[rawElements[i].expressionIndex],
+        rawElements[i].span,
+        isCompound,
+        site,
+        output,
+        diagnostics,
+      )
+    }
+  }
+
+  output.endText(inlinedArena)
+  val outputPatternIndex = inlinedArena.addPattern(output.elements, patternSpan)
+  ExpandedOutput(
+    outputPatternIndex,
+    cloneMessageAnns(output.propagated),
+    output.usedDefaultPlural,
+  )
+}
+
+private fun reportTooManyPlaceables(
+  state: &ExpanderState,
+  nodeKey: &String,
+  site: &PatternSite,
+  entrySpan: SourceSpan,
+  diagnostics: &mut Diagnostics,
+) {
+  diagnostics.push(
+    diagError(
+      DiagCode.E3007,
+      "too many placeables in `$nodeKey` (locale `${state.localeTag}`): more than $MAX_PLACEABLES in one message (Fluent's MAX_PLACEABLES)",
+    )
+      .withOptFile(site.hasFile, site.file.share())
+      .withSpan(entrySpan)
+      .withHelp(
+        "split the message, or reference fewer messages and terms from it; a select counts its costliest variant",
+      ),
+  )
+}
+
+// Expands a value or attribute pattern of a message defined in this locale (reusing a memoized
+// expansion if an earlier message in this locale already referenced it). Each is one Fluent
+// `Scope`, so it counts its placeables from zero and reports `E3007` once when it has too many.
+private partial fun expandOwnPattern(
+  state: &mut ExpanderState,
+  graph: &LocaleGraph,
+  catalogs: &Buf<LocaleCatalog>,
+  raw: &RawArena,
+  inlinedArena: &mut InlinedArena,
+  localeIndex: U64,
+  nodeKey: String,
+  patternIndex: U64,
+  site: &PatternSite,
+  ownAnnotations: &MessageAnnotations,
+  entrySpan: SourceSpan,
+  diagnostics: &mut Diagnostics,
+): ExpandedOutput {
+  val cacheHitOption = strIndexGet(state.messageCacheIndex, nodeKey)
+  when (cacheHitOption) {
+    is Some -> {
+      val cacheIndex = cacheHitOption.value
+      state.stopped = state.messageCache[cacheIndex].stopped
+      if (state.messageCache[cacheIndex].worstPlaceables > MAX_PLACEABLES) {
+        reportTooManyPlaceables(state, nodeKey, site, entrySpan, diagnostics)
+      }
+      return ExpandedOutput(
+        state.messageCache[cacheIndex].patternIndex,
+        cloneMessageAnns(state.messageCache[cacheIndex].ownCombinedAnnotations),
+        state.messageCache[cacheIndex].usedDefaultPlural,
+      )
+    }
+    None -> {}
+  }
+
+  startEntry(state, true)
+  pushVisiting(state, nodeKey.share(), false)
+  val expanded = expandPattern(
+    state,
+    graph,
+    catalogs,
+    raw,
+    inlinedArena,
+    patternIndex,
+    site,
+    true,
+    diagnostics,
+  )
+  popVisiting(state)
+
+  val worst = if (state.tooManyPlaceables) { MAX_PLACEABLES + 1u64 } else { state.placeables }
+  if (state.tooManyPlaceables) {
+    reportTooManyPlaceables(state, nodeKey, site, entrySpan, diagnostics)
+  }
+
+  var ownCombined = cloneMessageAnns(ownAnnotations)
+  mergePropagatedAnnotations(
+    ownCombined,
+    expanded.propagatedAnnotations,
+    state.localeTag,
+    site.hasFile,
+    site.file,
+    false,
+    zeroSpan(),
+    diagnostics,
+  )
+
+  if (!state.depthOrCycleHit) {
+    val scopedCombined = buildScopedAnnotations(
+      inlinedArena,
+      ownAnnotations,
+      expanded.propagatedAnnotations,
+      expanded.patternIndex,
+      state.localeTag,
+      site.hasFile,
+      site.file,
+    )
+    var hasStatic = false
+    var staticRange = ArenaRange(0u64, 0u64)
+    if (!state.stopped) {
+      val staticOption = staticTextRange(inlinedArena, expanded.patternIndex)
+      when (staticOption) {
+        is Some -> {
+          hasStatic = true
+          staticRange = staticOption.value
+        }
+        None -> {}
+      }
+    }
+    val cacheIndex = state.messageCache.len
+    state.messageCache.push(
+      MemoMessageEntry(
+        expanded.patternIndex,
+        localeIndex,
+        worst,
+        state.maximumDepthSeen,
+        hasStatic,
+        staticRange,
+        cloneMessageAnns(ownCombined),
+        scopedCombined,
+        expanded.usedDefaultPlural,
+        state.stopped,
+      ),
+    )
+    strIndexInsert(state.messageCacheIndex, nodeKey, cacheIndex)
+  }
+
+  ExpandedOutput(expanded.patternIndex, ownCombined, expanded.usedDefaultPlural)
+}
+
+// Reports `@param` / `@plural` directives declared on `message` that nothing in it uses (`E3005`).
+private partial fun reportUnusedDirectives(
+  inlinedArena: &InlinedArena,
+  message: &InlinedMessage,
+  ownAnnotations: &MessageAnnotations,
+  usedDefaultPlural: Bool,
+  localeTag: &String,
+  diagnostics: &mut Diagnostics,
+) {
+  if (
+    ownAnnotations.parameters.len == 0u64 &&
+      ownAnnotations.pluralKinds.len == 0u64 &&
+      !ownAnnotations.hasDefaultPlural
+  ) {
+    return
+  }
+  var usedVariables = Set<String>()
+  var hasSelect = usedDefaultPlural
+  if (message.hasValue) {
+    collectInlinedVars(inlinedArena, message.valuePatternIndex, usedVariables)
+    if (patternHasSelect(inlinedArena, message.valuePatternIndex)) { hasSelect = true }
+  }
+  for (attributeIndex in 0u64 until message.attributes.len) {
+    collectInlinedVars(inlinedArena, message.attributes[attributeIndex].patternIndex, usedVariables)
+    if (patternHasSelect(inlinedArena, message.attributes[attributeIndex].patternIndex)) {
+      hasSelect = true
+    }
+  }
+
+  for (parameterIndex in 0u64 until ownAnnotations.parameters.len) {
+    val parameterName = ownAnnotations.parameters[parameterIndex].name.share()
+    if (!usedVariables.contains(parameterName)) {
+      diagnostics.push(
+        diagError(
+          DiagCode.E3005,
+          "`@param` directive references unused parameter `\$$parameterName` in message `${message.id}` (locale `$localeTag`)",
+        )
+          .withOptFile(message.hasFile, message.file.share())
+          .withSpan(ownAnnotations.parameters[parameterIndex].span),
+      )
+    }
+  }
+
+  for (pluralIndex in 0u64 until ownAnnotations.pluralKinds.len) {
+    val variableName = ownAnnotations.pluralKinds[pluralIndex].name.share()
+    if (!usedVariables.contains(variableName)) {
+      diagnostics.push(
+        diagError(
+          DiagCode.E3005,
+          "`@plural` directive references unused variable `\$$variableName` in message `${message.id}` (locale `$localeTag`)",
+        )
+          .withOptFile(message.hasFile, message.file.share())
+          .withSpan(ownAnnotations.pluralKinds[pluralIndex].span),
+      )
+    }
+  }
+
+  if (ownAnnotations.hasDefaultPlural && !hasSelect) {
+    diagnostics.push(
+      diagError(
+        DiagCode.E3005,
+        "unused `@plural` directive on message `${message.id}` (locale `$localeTag`): message contains no select expression",
+      )
+        .withOptFile(message.hasFile, message.file.share())
+        .withSpan(ownAnnotations.defaultPluralSpan)
+        .withHelp(
+          "remove `@plural`, add a select expression, or target a variable explicitly with `# @plural <var>: <kind>`",
+        ),
+    )
+  }
+}
+
+private partial fun inlineMessage(
+  state: &mut ExpanderState,
+  graph: &LocaleGraph,
+  catalogs: &Buf<LocaleCatalog>,
+  raw: &RawArena,
+  inlinedArena: &mut InlinedArena,
+  localeIndex: U64,
+  located: &LocatedMessage,
+  language: &String,
+  diagnostics: &mut Diagnostics,
+): InlinedMessage {
+  val messageId = located.message.id.share()
+  val ownAnnotations = cloneMessageAnns(located.message.annotations)
+  val site = PatternSite(
+    located.hasFile,
+    located.file.share(),
+    language.share(),
+    messageScope(),
+    ownAnnotations.hasDefaultPlural,
+    ownAnnotations.defaultPluralKind,
+  )
+
+  var usedDefaultPlural = false
+  var stopped = false
+  var valuePatternIndex = 0u64
+  var valueAnnotations = cloneMessageAnns(ownAnnotations)
+  if (located.message.hasValue) {
+    val expanded = expandOwnPattern(
+      state,
+      graph,
+      catalogs,
+      raw,
+      inlinedArena,
+      localeIndex,
+      messageId.share(),
+      located.message.valuePatternIndex,
+      site,
+      ownAnnotations,
+      located.message.span,
+      diagnostics,
+    )
+    if (state.stopped) { stopped = true }
+    if (expanded.usedDefaultPlural) { usedDefaultPlural = true }
+    valuePatternIndex = expanded.patternIndex
+    valueAnnotations = cloneMessageAnns(expanded.propagatedAnnotations)
+  }
+
+  var attributes = Buf<InlinedAttribute>()
+  for (attributeIndex in 0u64 until located.message.attributes.len) {
+    val attributeId = located.message.attributes[attributeIndex].id.share()
+    val expanded = expandOwnPattern(
+      state,
+      graph,
+      catalogs,
+      raw,
+      inlinedArena,
+      localeIndex,
+      "$messageId.$attributeId",
+      located.message.attributes[attributeIndex].patternIndex,
+      site,
+      ownAnnotations,
+      located.message.attributes[attributeIndex].span,
+      diagnostics,
+    )
+    if (state.stopped) { stopped = true }
+    if (expanded.usedDefaultPlural) { usedDefaultPlural = true }
+    attributes.push(
+      InlinedAttribute(
+        attributeId,
+        located.message.attributes[attributeIndex].span,
+        expanded.patternIndex,
+        cloneMessageAnns(expanded.propagatedAnnotations),
+      ),
+    )
+  }
+
+  val message = InlinedMessage(
+    messageId,
+    located.hasFile,
+    located.file.share(),
+    located.message.span,
+    located.message.hasValue,
+    valuePatternIndex,
+    attributes,
+    valueAnnotations,
+  )
+  // A stopped pattern is incomplete, so it may not show uses that are there.
+  if (!stopped) {
+    reportUnusedDirectives(
+      inlinedArena,
+      message,
+      ownAnnotations,
+      usedDefaultPlural,
+      state.localeTag,
+      diagnostics,
+    )
+  }
+  message
+}
+
+// Expands terms and term attributes that no message referenced, so their errors still surface.
+// Probes in canonical sorted ID order. Fluent never formats a term on its own, so their placeables
+// are not limited; `state.probedTerms` memoizes each `(term, arguments)` node so unreferenced term DAGs
+// stay linear.
+private partial fun probeUnreferencedTerms(
+  state: &mut ExpanderState,
+  graph: &LocaleGraph,
+  catalogs: &Buf<LocaleCatalog>,
+  raw: &RawArena,
+  inlinedArena: &mut InlinedArena,
+  localeIndex: U64,
+  diagnostics: &mut Diagnostics,
+) {
+  val emptyArguments = Buf<RawNamedArg>()
+  val termOrder = strIndexSortedPositions(catalogs[localeIndex].termsById)
+  for (orderIndex in 0u64 until termOrder.len) {
+    val position = termOrder[orderIndex]
+    val termId = catalogs[localeIndex].termsById.keys[position].share()
+    val termIndex = catalogs[localeIndex].termsById.values[position]
+    val hasFile = catalogs[localeIndex].terms[termIndex].hasFile
+    val file = catalogs[localeIndex].terms[termIndex].file.share()
+    val termSpan = catalogs[localeIndex].terms[termIndex].term.span
+    if (!strIndexContains(state.visitedTerms, termId)) {
+      startEntry(state, false)
+      val _ = expandTermEntry(
+        state,
+        graph,
+        catalogs,
+        raw,
+        inlinedArena,
+        termId,
+        false,
+        "",
+        emptyArguments,
+        hasFile,
+        file,
+        termSpan,
+        true,
+        false,
+        diagnostics,
+      )
+    }
+    val termAttributes = catalogs[localeIndex].terms[termIndex].term.attributes.share()
+    for (attributeIndex in 0u64 until termAttributes.len) {
+      val attributeId = termAttributes[attributeIndex].id.share()
+      if (!strIndexContains(state.visitedTerms, "$termId.$attributeId")) {
+        startEntry(state, false)
+        val _ = expandTermEntry(
+          state,
+          graph,
+          catalogs,
+          raw,
+          inlinedArena,
+          termId,
+          true,
+          attributeId,
+          emptyArguments,
+          hasFile,
+          file,
+          termAttributes[attributeIndex].span,
+          true,
+          false,
+          diagnostics,
+        )
+      }
+    }
+  }
+}
+
+internal partial fun resolveAndInlineLocale(
+  localeIndex: U64,
+  useIsolating: Bool,
+  graph: &LocaleGraph,
+  catalogs: &Buf<LocaleCatalog>,
+  raw: &RawArena,
+  inlinedArena: &mut InlinedArena,
+  diagnostics: &mut Diagnostics,
+): InlinedLocaleCatalog {
+  val language = graph.locales[localeIndex].language.share()
+  var state = ExpanderState(
+    graph.canonicalTags[localeIndex].share(),
+    useIsolating,
+    graph.fallbackChains[localeIndex].share(),
+    Buf<String>(),
+    Buf<Bool>(),
+    strIndexNew(),
+    strIndexNew(),
+    strIndexNew(),
+    strIndexNew(),
+    Buf<MemoMessageEntry>(),
+    0u64,
+    true,
+    false,
+    false,
+    0u64,
+    false,
+  )
+
+  var messages = Buf<InlinedMessage>()
+  var messagesById = strIndexNew()
+  for (messageIndex in 0u64 until catalogs[localeIndex].messages.len) {
+    val message = inlineMessage(
+      state,
+      graph,
+      catalogs,
+      raw,
+      inlinedArena,
+      localeIndex,
+      catalogs[localeIndex].messages[messageIndex],
+      language,
+      diagnostics,
+    )
+    strIndexInsert(messagesById, message.id.share(), messages.len)
+    messages.push(message)
+  }
+
+  probeUnreferencedTerms(state, graph, catalogs, raw, inlinedArena, localeIndex, diagnostics)
+  InlinedLocaleCatalog(messages, messagesById)
+}

@@ -1,0 +1,638 @@
+package i18n.compiler
+
+import i18n.*
+
+// L3 `NUMBER(...)` / `DATETIME(...)` option validation (`E3008`). Directly reuses
+// `i18n.NumberFormatOptions` and `i18n.DateTimeFormatOptions`.
+
+private fun isThreeAsciiLetters(text: &String): Bool {
+  val bytes = text.utf8
+  if (bytes.len != 3u64) { return false }
+  for (i in 0u64 until 3u64) {
+    val byte = bytes[i]
+    val isLetter = (byte >= 65u8 && byte <= 90u8) || (byte >= 97u8 && byte <= 122u8)
+    if (!isLetter) { return false }
+  }
+  true
+}
+
+private fun asciiUpperStr(text: &String): String {
+  val bytes = text.utf8
+  var output = Bytes.withCapacity(bytes.len)
+  for (i in 0u64 until bytes.len) {
+    val byte = bytes[i]
+    if (byte >= 97u8 && byte <= 122u8) {
+      output.push(byte -% 32u8)
+    } else {
+      output.push(byte)
+    }
+  }
+  String(output)
+}
+
+fun cloneNumberOptions(options: &NumberFormatOptions): NumberFormatOptions = NumberFormatOptions(
+  options.style,
+  options.useGrouping,
+  options.minimumIntegerDigits,
+  options.minimumFractionDigits,
+  options.maximumFractionDigits,
+  options.hasMaximumFractionDigits,
+  options.currency.share(),
+  options.currencyDisplay,
+)
+
+private fun rawLiteralAsStr(literal: &RawLiteral): String? = when (literal) {
+  is RawLiteral.Str -> Some(literal.value.share())
+  is RawLiteral.Num -> null
+}
+
+private fun rawLiteralAsInt(literal: &RawLiteral): I64? = when (literal) {
+  is RawLiteral.Str -> null
+  is RawLiteral.Num -> {
+    val numberValue = literal.value
+    when (numberValue) {
+      is NumberValue.Int -> Some(numberValue.value)
+      is NumberValue.Decimal -> null
+    }
+  }
+}
+
+// Reports an `E3008` option error. Always returns `false` so callers can `return` the rejection.
+private fun rejectOption(
+  hasFile: Bool,
+  file: &String,
+  span: SourceSpan,
+  message: String,
+  diagnostics: &mut Diagnostics,
+): Bool {
+  diagnostics.push(
+    diagError(DiagCode.E3008, message).withOptFile(hasFile, file.share()).withSpan(span),
+  )
+  false
+}
+
+private fun rejectOptionWithHelp(
+  hasFile: Bool,
+  file: &String,
+  span: SourceSpan,
+  message: String,
+  help: String,
+  diagnostics: &mut Diagnostics,
+): Bool {
+  diagnostics.push(
+    diagError(DiagCode.E3008, message)
+      .withOptFile(hasFile, file.share())
+      .withSpan(span)
+      .withHelp(help),
+  )
+  false
+}
+
+// ---- NUMBER(...) ----
+
+// Options accepted so far, plus the spans needed by the cross-option checks.
+private data NumberOptionState(
+  val options: NumberFormatOptions,
+  val hasMinimumFractionSpan: Bool,
+  val minimumFractionSpan: SourceSpan,
+  val hasMaximumFractionSpan: Bool,
+  val maximumFractionSpan: SourceSpan,
+  val sawCurrencyOption: Bool, // a `currency` option was written, even if its value was invalid
+  val hasCurrencySpan: Bool,
+  val currencySpan: SourceSpan,
+  val hasCurrencyDisplaySpan: Bool,
+  val currencyDisplaySpan: SourceSpan,
+)
+
+private fun numberOptionStateNew(): NumberOptionState = NumberOptionState(
+  defaultNumberFormatOptions(),
+  false,
+  zeroSpan(),
+  false,
+  zeroSpan(),
+  false,
+  false,
+  zeroSpan(),
+  false,
+  zeroSpan(),
+)
+
+private fun applyNumberStyle(
+  state: &mut NumberOptionState,
+  option: &RawNamedArg,
+  hasFile: Bool,
+  file: &String,
+  diagnostics: &mut Diagnostics,
+): Bool {
+  val textOption = rawLiteralAsStr(option.value)
+  when (textOption) {
+    is Some -> {
+      val styleText = textOption.value.share()
+      if (styleText == "decimal") {
+        state.options.style = NumberStyle.Decimal
+      } else if (styleText == "currency") {
+        state.options.style = NumberStyle.Currency
+      } else if (styleText == "percent") {
+        state.options.style = NumberStyle.Percent
+      } else {
+        return rejectOption(
+          hasFile,
+          file,
+          option.span,
+          "invalid `NUMBER(...)` option `style: \"$styleText\"` (expected `\"decimal\"`, `\"currency\"`, or `\"percent\"`)",
+          diagnostics,
+        )
+      }
+      true
+    }
+    None -> rejectOption(
+      hasFile,
+      file,
+      option.span,
+      "`NUMBER(...)` option `style` must be a string literal (`\"decimal\"`, `\"currency\"`, or `\"percent\"`)",
+      diagnostics,
+    )
+  }
+}
+
+private fun applyNumberGrouping(
+  state: &mut NumberOptionState,
+  option: &RawNamedArg,
+  hasFile: Bool,
+  file: &String,
+  diagnostics: &mut Diagnostics,
+): Bool {
+  val textOption = rawLiteralAsStr(option.value)
+  when (textOption) {
+    is Some -> {
+      val groupingText = textOption.value.share()
+      if (groupingText != "true" && groupingText != "false") {
+        return rejectOption(
+          hasFile,
+          file,
+          option.span,
+          "invalid `NUMBER(...)` option `useGrouping: \"$groupingText\"` (expected `\"true\"` or `\"false\"`)",
+          diagnostics,
+        )
+      }
+      state.options.useGrouping = groupingText == "true"
+      true
+    }
+    None -> rejectOption(
+      hasFile,
+      file,
+      option.span,
+      "`NUMBER(...)` option `useGrouping` must be a string literal (`\"true\"` or `\"false\"`)",
+      diagnostics,
+    )
+  }
+}
+
+// Handles `minimumIntegerDigits`, `minimumFractionDigits`, and `maximumFractionDigits`.
+private fun applyNumberDigits(
+  state: &mut NumberOptionState,
+  option: &RawNamedArg,
+  hasFile: Bool,
+  file: &String,
+  diagnostics: &mut Diagnostics,
+): Bool {
+  val isIntegerDigits = option.name == "minimumIntegerDigits"
+  val minimumValue = if (isIntegerDigits) { 1i64 } else { 0i64 }
+  val maximumValue = if (isIntegerDigits) { 21i64 } else { MAX_DECIMAL_SCALE.toI64() }
+  val digitValue = rawLiteralAsInt(option.value) ?: -1i64
+  if (digitValue < minimumValue || digitValue > maximumValue) {
+    return rejectOption(
+      hasFile,
+      file,
+      option.span,
+      "`NUMBER(...)` option `${option.name}` must be an integer literal in range `$minimumValue..=$maximumValue`",
+      diagnostics,
+    )
+  }
+  val digits = digitValue.truncU8()
+  if (isIntegerDigits) {
+    state.options.minimumIntegerDigits = digits
+  } else if (option.name == "minimumFractionDigits") {
+    state.options.minimumFractionDigits = digits
+    state.hasMinimumFractionSpan = true
+    state.minimumFractionSpan = option.span
+  } else {
+    state.options.maximumFractionDigits = digits
+    state.options.hasMaximumFractionDigits = true
+    state.hasMaximumFractionSpan = true
+    state.maximumFractionSpan = option.span
+  }
+  true
+}
+
+private fun applyNumberCurrency(
+  state: &mut NumberOptionState,
+  option: &RawNamedArg,
+  hasFile: Bool,
+  file: &String,
+  diagnostics: &mut Diagnostics,
+): Bool {
+  state.sawCurrencyOption = true
+  val currencyText = rawLiteralAsStr(option.value) ?: ""
+  if (!isThreeAsciiLetters(currencyText)) {
+    return rejectOption(
+      hasFile,
+      file,
+      option.span,
+      "`NUMBER(...)` option `currency` must be a 3-letter ASCII alphabetic ISO 4217 code (e.g. `\"USD\"`, `\"EUR\"`, `\"CNY\"`)",
+      diagnostics,
+    )
+  }
+  state.options.currency = asciiUpperStr(currencyText)
+  state.hasCurrencySpan = true
+  state.currencySpan = option.span
+  true
+}
+
+private fun applyNumberCurrencyDisplay(
+  state: &mut NumberOptionState,
+  option: &RawNamedArg,
+  hasFile: Bool,
+  file: &String,
+  diagnostics: &mut Diagnostics,
+): Bool {
+  val textOption = rawLiteralAsStr(option.value)
+  when (textOption) {
+    is Some -> {
+      val displayText = textOption.value.share()
+      if (displayText == "symbol") {
+        state.options.currencyDisplay = CurrencyDisplay.Symbol
+      } else if (displayText == "code") {
+        state.options.currencyDisplay = CurrencyDisplay.Code
+      } else if (displayText == "name") {
+        state.options.currencyDisplay = CurrencyDisplay.Name
+      } else {
+        return rejectOption(
+          hasFile,
+          file,
+          option.span,
+          "invalid `NUMBER(...)` option `currencyDisplay: \"$displayText\"` (expected `\"symbol\"`, `\"code\"`, or `\"name\"`)",
+          diagnostics,
+        )
+      }
+      state.hasCurrencyDisplaySpan = true
+      state.currencyDisplaySpan = option.span
+      true
+    }
+    None -> rejectOption(
+      hasFile,
+      file,
+      option.span,
+      "`NUMBER(...)` option `currencyDisplay` must be a string literal (`\"symbol\"`, `\"code\"`, or `\"name\"`)",
+      diagnostics,
+    )
+  }
+}
+
+private fun applyNumberOption(
+  state: &mut NumberOptionState,
+  option: &RawNamedArg,
+  hasFile: Bool,
+  file: &String,
+  diagnostics: &mut Diagnostics,
+): Bool {
+  val name = option.name.share()
+  if (name == "style") {
+    applyNumberStyle(state, option, hasFile, file, diagnostics)
+  } else if (name == "useGrouping") {
+    applyNumberGrouping(state, option, hasFile, file, diagnostics)
+  } else if (
+    name == "minimumIntegerDigits" ||
+      name == "minimumFractionDigits" ||
+      name == "maximumFractionDigits"
+  ) {
+    applyNumberDigits(state, option, hasFile, file, diagnostics)
+  } else if (name == "currency") {
+    applyNumberCurrency(state, option, hasFile, file, diagnostics)
+  } else if (name == "currencyDisplay") {
+    applyNumberCurrencyDisplay(state, option, hasFile, file, diagnostics)
+  } else {
+    rejectOptionWithHelp(
+      hasFile,
+      file,
+      option.span,
+      "unknown option `$name` in `NUMBER(...)`",
+      "supported `NUMBER(...)` options: `style`, `useGrouping`, `minimumIntegerDigits`, `minimumFractionDigits`, `maximumFractionDigits`, `currency`, `currencyDisplay`",
+      diagnostics,
+    )
+  }
+}
+
+private fun checkFractionDigitRange(
+  state: &NumberOptionState,
+  callSpan: SourceSpan,
+  hasFile: Bool,
+  file: &String,
+  diagnostics: &mut Diagnostics,
+): Bool {
+  if (
+    !state.options.hasMaximumFractionDigits ||
+      state.options.minimumFractionDigits <= state.options.maximumFractionDigits
+  ) {
+    return true
+  }
+  val span = if (state.hasMaximumFractionSpan) {
+    state.maximumFractionSpan
+  } else if (state.hasMinimumFractionSpan) {
+    state.minimumFractionSpan
+  } else {
+    callSpan
+  }
+  rejectOption(
+    hasFile,
+    file,
+    span,
+    "`minimumFractionDigits` (${state.options.minimumFractionDigits}) cannot exceed `maximumFractionDigits` (${state.options.maximumFractionDigits}) in `NUMBER(...)`",
+    diagnostics,
+  )
+}
+
+// `style: "currency"` requires a `currency`; every other style forbids the currency options.
+private fun checkCurrencyOptions(
+  state: &NumberOptionState,
+  callSpan: SourceSpan,
+  hasFile: Bool,
+  file: &String,
+  diagnostics: &mut Diagnostics,
+): Bool {
+  if (state.options.style == NumberStyle.Currency) {
+    if (state.options.currency.len > 0u64 || state.sawCurrencyOption) { return true }
+    return rejectOptionWithHelp(
+      hasFile,
+      file,
+      callSpan,
+      "`NUMBER(..., style: \"currency\")` requires a 3-letter `currency` option",
+      "add e.g. `currency: \"USD\"` alongside `style: \"currency\"`",
+      diagnostics,
+    )
+  }
+  var isValid = true
+  if (state.hasCurrencySpan) {
+    isValid = rejectOption(
+      hasFile,
+      file,
+      state.currencySpan,
+      "`currency` option in `NUMBER(...)` is only allowed when `style: \"currency\"`",
+      diagnostics,
+    )
+  }
+  if (state.hasCurrencyDisplaySpan) {
+    isValid = rejectOption(
+      hasFile,
+      file,
+      state.currencyDisplaySpan,
+      "`currencyDisplay` option in `NUMBER(...)` is only allowed when `style: \"currency\"`",
+      diagnostics,
+    )
+  }
+  isValid
+}
+
+fun validateNumberOptions(
+  options: &Buf<RawNamedArg>,
+  callSpan: SourceSpan,
+  hasFile: Bool,
+  file: &String,
+  diagnostics: &mut Diagnostics,
+): NumberFormatOptions? {
+  var state = numberOptionStateNew()
+  var isValid = true
+  for (i in 0u64 until options.len) {
+    if (!applyNumberOption(state, options[i], hasFile, file, diagnostics)) { isValid = false }
+  }
+  if (!checkFractionDigitRange(state, callSpan, hasFile, file, diagnostics)) { isValid = false }
+  if (!checkCurrencyOptions(state, callSpan, hasFile, file, diagnostics)) { isValid = false }
+  if (isValid) { Some(cloneNumberOptions(state.options)) } else { null }
+}
+
+// ---- DATETIME(...) ----
+
+private fun parseDtStyleStr(text: &String): DateTimeStyle? {
+  if (text == "full") { return Some(DateTimeStyle.Full) }
+  if (text == "long") { return Some(DateTimeStyle.Long) }
+  if (text == "medium") { return Some(DateTimeStyle.Medium) }
+  if (text == "short") { return Some(DateTimeStyle.Short) }
+  null
+}
+
+private fun parseTextWidthStr(text: &String): TextWidth? {
+  if (text == "narrow") { return Some(TextWidth.Narrow) }
+  if (text == "short") { return Some(TextWidth.Short) }
+  if (text == "long") { return Some(TextWidth.Long) }
+  null
+}
+
+private fun parseNumericStyleStr(text: &String): NumericStyle? {
+  if (text == "numeric") { return Some(NumericStyle.Numeric) }
+  if (text == "2-digit") { return Some(NumericStyle.TwoDigit) }
+  null
+}
+
+private fun parseMonthStyleStr(text: &String): MonthStyle? {
+  if (text == "numeric") { return Some(MonthStyle.Numeric) }
+  if (text == "2-digit") { return Some(MonthStyle.TwoDigit) }
+  if (text == "narrow") { return Some(MonthStyle.Narrow) }
+  if (text == "short") { return Some(MonthStyle.Short) }
+  if (text == "long") { return Some(MonthStyle.Long) }
+  null
+}
+
+// Options accepted so far, plus the first component span for the style/component conflict check.
+private data DateTimeOptionState(
+  val options: DateTimeFormatOptions,
+  val hasStyle: Bool,
+  val hasComponent: Bool,
+  val firstComponentSpan: SourceSpan,
+)
+
+private fun markComponent(state: &mut DateTimeOptionState, span: SourceSpan) {
+  if (!state.hasComponent) {
+    state.hasComponent = true
+    state.firstComponentSpan = span
+  }
+}
+
+// Each `apply*` helper below returns `false` (leaving `state` untouched) when the value is invalid.
+// `value` is the option's string literal, or `""` (never valid) for a number literal.
+
+private fun applyDateTimeStyle(
+  state: &mut DateTimeOptionState,
+  name: &String,
+  value: &String,
+): Bool {
+  val parsed = parseDtStyleStr(value)
+  when (parsed) {
+    is Some -> {
+      if (name == "dateStyle") {
+        state.options.dateStyle = parsed.value
+      } else {
+        state.options.timeStyle = parsed.value
+      }
+      state.hasStyle = true
+      true
+    }
+    None -> false
+  }
+}
+
+private fun applyHour12(state: &mut DateTimeOptionState, value: &String): Bool {
+  if (value != "true" && value != "false") { return false }
+  state.options.hour12 = value == "true"
+  state.options.hasHour12 = true
+  true
+}
+
+private fun applyTextComponent(
+  state: &mut DateTimeOptionState,
+  name: &String,
+  value: &String,
+  span: SourceSpan,
+): Bool {
+  val parsed = parseTextWidthStr(value)
+  when (parsed) {
+    is Some -> {
+      if (name == "weekday") {
+        state.options.weekday = parsed.value
+      } else {
+        state.options.era = parsed.value
+      }
+      markComponent(state, span)
+      true
+    }
+    None -> false
+  }
+}
+
+private fun applyNumericComponent(
+  state: &mut DateTimeOptionState,
+  name: &String,
+  value: &String,
+  span: SourceSpan,
+): Bool {
+  val parsed = parseNumericStyleStr(value)
+  when (parsed) {
+    is Some -> {
+      if (name == "year") {
+        state.options.year = parsed.value
+      } else if (name == "day") {
+        state.options.day = parsed.value
+      } else if (name == "hour") {
+        state.options.hour = parsed.value
+      } else if (name == "minute") {
+        state.options.minute = parsed.value
+      } else {
+        state.options.second = parsed.value
+      }
+      markComponent(state, span)
+      true
+    }
+    None -> false
+  }
+}
+
+private fun applyMonth(state: &mut DateTimeOptionState, value: &String, span: SourceSpan): Bool {
+  val parsed = parseMonthStyleStr(value)
+  when (parsed) {
+    is Some -> {
+      state.options.month = parsed.value
+      markComponent(state, span)
+      true
+    }
+    None -> false
+  }
+}
+
+private fun applyTimeZoneName(
+  state: &mut DateTimeOptionState,
+  value: &String,
+  span: SourceSpan
+): Bool {
+  if (value == "short") {
+    state.options.timeZoneName = TextWidth.Short
+  } else if (value == "long") {
+    state.options.timeZoneName = TextWidth.Long
+  } else {
+    return false
+  }
+  markComponent(state, span)
+  true
+}
+
+private fun applyDateTimeOption(
+  state: &mut DateTimeOptionState,
+  option: &RawNamedArg,
+  hasFile: Bool,
+  file: &String,
+  diagnostics: &mut Diagnostics,
+): Bool {
+  val name = option.name.share()
+  val value = rawLiteralAsStr(option.value) ?: ""
+  var isValid = false
+  var expected = ""
+  if (name == "dateStyle" || name == "timeStyle") {
+    isValid = applyDateTimeStyle(state, name, value)
+    expected = "`\"full\"`, `\"long\"`, `\"medium\"`, or `\"short\"`"
+  } else if (name == "hour12") {
+    isValid = applyHour12(state, value)
+    expected = "`\"true\"` or `\"false\"`"
+  } else if (name == "weekday" || name == "era") {
+    isValid = applyTextComponent(state, name, value, option.span)
+    expected = "`\"narrow\"`, `\"short\"`, or `\"long\"`"
+  } else if (
+    name == "year" || name == "day" || name == "hour" || name == "minute" || name == "second"
+  ) {
+    isValid = applyNumericComponent(state, name, value, option.span)
+    expected = "`\"numeric\"` or `\"2-digit\"`"
+  } else if (name == "month") {
+    isValid = applyMonth(state, value, option.span)
+    expected = "`\"numeric\"`, `\"2-digit\"`, `\"narrow\"`, `\"short\"`, or `\"long\"`"
+  } else if (name == "timeZoneName") {
+    isValid = applyTimeZoneName(state, value, option.span)
+    expected = "`\"short\"` or `\"long\"`"
+  } else {
+    return rejectOptionWithHelp(
+      hasFile,
+      file,
+      option.span,
+      "unknown option `$name` in `DATETIME(...)`",
+      "supported `DATETIME(...)` options: `dateStyle`, `timeStyle`, `hour12`, `weekday`, `era`, `year`, `month`, `day`, `hour`, `minute`, `second`, `timeZoneName`",
+      diagnostics,
+    )
+  }
+  if (isValid) { return true }
+  rejectOption(
+    hasFile,
+    file,
+    option.span,
+    "`DATETIME(...)` option `$name` must be $expected",
+    diagnostics,
+  )
+}
+
+fun validateDateTimeOptions(
+  options: &Buf<RawNamedArg>,
+  hasFile: Bool,
+  file: &String,
+  diagnostics: &mut Diagnostics,
+): DateTimeFormatOptions? {
+  var state = DateTimeOptionState(defaultDateTimeFormatOptions(), false, false, zeroSpan())
+  var isValid = true
+  for (i in 0u64 until options.len) {
+    if (!applyDateTimeOption(state, options[i], hasFile, file, diagnostics)) { isValid = false }
+  }
+  if (state.hasStyle && state.hasComponent) {
+    isValid = rejectOption(
+      hasFile,
+      file,
+      state.firstComponentSpan,
+      "`DATETIME(...)` cannot combine `dateStyle`/`timeStyle` with individual component options (`weekday`, `era`, `year`, `month`, `day`, `hour`, `minute`, `second`, `timeZoneName`)",
+      diagnostics,
+    )
+  }
+  if (isValid) { Some(state.options) } else { null }
+}

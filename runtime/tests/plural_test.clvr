@@ -1,0 +1,432 @@
+import i18n.*
+
+fun testOperands(output: &mut Out): Bool {
+  val unsignedOperands = pluralOperandsU64(42u64)
+  if (unsignedOperands != PluralOperands(42u64, 0u8, 0u8, 0u64, 0u64, 0u8)) {
+    output.println(b"FAIL operands u64")
+    return false
+  }
+  val negativeOperands = pluralOperandsI64(-7i64)
+  if (negativeOperands != PluralOperands(7u64, 0u8, 0u8, 0u64, 0u64, 0u8)) {
+    output.println(b"FAIL operands neg i64")
+    return false
+  }
+  val minimumI64 = -9223372036854775807i64 - 1i64
+  val minimumOperands = pluralOperandsI64(minimumI64)
+  if (
+    minimumOperands.integerDigits != 9223372036854775808u64 ||
+      minimumOperands.fractionDigitCount != 0u8
+  ) {
+    output.println(b"FAIL operands I64.MIN")
+    return false
+  }
+
+  // 1.00 -> i=1, v=2, w=0, f=0, t=0
+  val decimalOneZeroZero = pluralOperandsDecimal(1i64, 0u64, 2u8)
+  if (decimalOneZeroZero != PluralOperands(1u64, 2u8, 0u8, 0u64, 0u64, 0u8)) {
+    output.println(b"FAIL decimal 1.00")
+    return false
+  }
+  // 1.50 -> i=1, v=2, w=1, f=50, t=5
+  val decimalOnePointFifty = pluralOperandsDecimal(1i64, 50u64, 2u8)
+  if (decimalOnePointFifty != PluralOperands(1u64, 2u8, 1u8, 50u64, 5u64, 0u8)) {
+    output.println(b"FAIL decimal 1.50")
+    return false
+  }
+  // -2.050 -> i=2, v=3, w=2, f=50, t=5
+  val decimalNegativeTwoPointZeroFifty = pluralOperandsDecimal(-2i64, 50u64, 3u8)
+  if (decimalNegativeTwoPointZeroFifty != PluralOperands(2u64, 3u8, 2u8, 50u64, 5u64, 0u8)) {
+    output.println(b"FAIL decimal -2.050")
+    return false
+  }
+  // scale 0
+  val decimalZeroScale = pluralOperandsDecimal(5i64, 99u64, 0u8)
+  if (decimalZeroScale != PluralOperands(5u64, 0u8, 0u8, 0u64, 0u64, 0u8)) {
+    output.println(b"FAIL decimal scale 0")
+    return false
+  }
+  // large scale clamped safely to MAX_DECIMAL_SCALE
+  val decimalLargeScale = pluralOperandsDecimal(3i64, 123u64, 25u8)
+  if (
+    decimalLargeScale.integerDigits != 3u64 ||
+      decimalLargeScale.fractionDigitCount != MAX_DECIMAL_SCALE ||
+      decimalLargeScale.fractionDigits != 123u64 ||
+      decimalLargeScale.fractionDigitsWithoutTrailingZeros != 123u64
+  ) {
+    output.println(b"FAIL decimal large scale")
+    return false
+  }
+  true
+}
+
+fun testCardinals(output: &mut Out): Bool {
+  // Other (zh, ja, ko)
+  if (cardinalOther(pluralOperandsU64(1u64)) != PluralCategory.Other) {
+    output.println(b"FAIL cardinalOther")
+    return false
+  }
+
+  // En: 1 -> One, 0/2/1.0 -> Other
+  if (
+    cardinalEn(pluralOperandsU64(1u64)) != PluralCategory.One ||
+      cardinalEn(pluralOperandsU64(0u64)) != PluralCategory.Other ||
+      cardinalEn(pluralOperandsU64(2u64)) != PluralCategory.Other ||
+      cardinalEn(pluralOperandsDecimal(1i64, 0u64, 1u8)) != PluralCategory.Other
+  ) {
+    output.println(b"FAIL cardinalEn")
+    return false
+  }
+
+  // Fr / Pt / Es / It / compact exponent precedence
+  val compactOneMillion = PluralOperands(1u64, 0u8, 0u8, 0u64, 0u64, 6u8)
+  val compactOneThousand = PluralOperands(1u64, 0u8, 0u8, 0u64, 0u64, 3u8)
+  if (
+    cardinalFr(pluralOperandsU64(0u64)) != PluralCategory.One ||
+      cardinalFr(pluralOperandsU64(1u64)) != PluralCategory.One ||
+      cardinalFr(pluralOperandsDecimal(1i64, 5u64, 1u8)) != PluralCategory.One ||
+      cardinalFr(pluralOperandsU64(2u64)) != PluralCategory.Other ||
+      cardinalFr(pluralOperandsU64(1_000_000u64)) != PluralCategory.Many ||
+      cardinalFr(compactOneMillion) != PluralCategory.Many ||
+      cardinalFr(compactOneThousand) != PluralCategory.Other ||
+      cardinalPt(pluralOperandsU64(0u64)) != PluralCategory.One ||
+      cardinalPt(pluralOperandsU64(2_000_000u64)) != PluralCategory.Many ||
+      cardinalPt(compactOneMillion) != PluralCategory.Many ||
+      cardinalPt(compactOneThousand) != PluralCategory.Other ||
+      cardinalEs(pluralOperandsU64(0u64)) != PluralCategory.Other ||
+      cardinalEs(pluralOperandsU64(1u64)) != PluralCategory.One ||
+      cardinalEs(pluralOperandsDecimal(1i64, 0u64, 1u8)) != PluralCategory.One ||
+      cardinalEs(pluralOperandsDecimal(1i64, 0u64, 2u8)) != PluralCategory.One ||
+      cardinalEs(pluralOperandsDecimal(1i64, 5u64, 1u8)) != PluralCategory.Other ||
+      cardinalEs(pluralOperandsU64(1_000_000u64)) != PluralCategory.Many ||
+      cardinalEs(compactOneMillion) != PluralCategory.Many ||
+      cardinalEs(compactOneThousand) != PluralCategory.Other ||
+      cardinalIt(pluralOperandsU64(0u64)) != PluralCategory.Other ||
+      cardinalIt(pluralOperandsU64(1u64)) != PluralCategory.One ||
+      cardinalIt(pluralOperandsDecimal(1i64, 0u64, 1u8)) != PluralCategory.Other ||
+      cardinalIt(pluralOperandsU64(1_000_000u64)) != PluralCategory.Many ||
+      cardinalIt(compactOneMillion) != PluralCategory.Many ||
+      cardinalIt(compactOneThousand) != PluralCategory.Other
+  ) {
+    output.println(b"FAIL cardinalFr/Pt/Es/It")
+    return false
+  }
+
+  // OneN (no, el, bg), ZeroOneN (pa), Hy (hy, ff, kab), Da (da), Be (be)
+  if (
+    cardinalOneN(pluralOperandsU64(1u64)) != PluralCategory.One ||
+      cardinalOneN(pluralOperandsDecimal(1i64, 0u64, 1u8)) != PluralCategory.One ||
+      cardinalOneN(pluralOperandsU64(0u64)) != PluralCategory.Other ||
+      cardinalOneN(pluralOperandsU64(2u64)) != PluralCategory.Other ||
+      cardinalOneN(compactOneMillion) != PluralCategory.Other ||
+      cardinalZeroOneN(pluralOperandsU64(0u64)) != PluralCategory.One ||
+      cardinalZeroOneN(pluralOperandsU64(1u64)) != PluralCategory.One ||
+      cardinalZeroOneN(pluralOperandsDecimal(0i64, 0u64, 1u8)) != PluralCategory.One ||
+      cardinalZeroOneN(pluralOperandsDecimal(1i64, 0u64, 1u8)) != PluralCategory.One ||
+      cardinalZeroOneN(pluralOperandsDecimal(0i64, 5u64, 1u8)) != PluralCategory.Other ||
+      cardinalZeroOneN(pluralOperandsU64(2u64)) != PluralCategory.Other ||
+      cardinalHy(pluralOperandsU64(0u64)) != PluralCategory.One ||
+      cardinalHy(pluralOperandsU64(1u64)) != PluralCategory.One ||
+      cardinalHy(pluralOperandsDecimal(1i64, 5u64, 1u8)) != PluralCategory.One ||
+      cardinalHy(pluralOperandsU64(2u64)) != PluralCategory.Other ||
+      cardinalHy(pluralOperandsU64(1_000_000u64)) != PluralCategory.Other ||
+      cardinalHy(compactOneMillion) != PluralCategory.Other ||
+      cardinalDa(pluralOperandsDecimal(0i64, 1u64, 1u8)) != PluralCategory.One ||
+      cardinalDa(pluralOperandsDecimal(0i64, 5u64, 1u8)) != PluralCategory.One ||
+      cardinalDa(pluralOperandsDecimal(1i64, 0u64, 1u8)) != PluralCategory.One ||
+      cardinalDa(pluralOperandsDecimal(1i64, 5u64, 1u8)) != PluralCategory.One ||
+      cardinalDa(pluralOperandsU64(1u64)) != PluralCategory.One ||
+      cardinalDa(pluralOperandsU64(0u64)) != PluralCategory.Other ||
+      cardinalDa(pluralOperandsU64(2u64)) != PluralCategory.Other ||
+      cardinalBe(pluralOperandsDecimal(0i64, 0u64, 1u8)) != PluralCategory.Many ||
+      cardinalBe(pluralOperandsDecimal(1i64, 0u64, 1u8)) != PluralCategory.One ||
+      cardinalBe(pluralOperandsDecimal(2i64, 0u64, 1u8)) != PluralCategory.Few ||
+      cardinalBe(pluralOperandsDecimal(1i64, 5u64, 1u8)) != PluralCategory.Other ||
+      cardinalBe(pluralOperandsU64(11u64)) != PluralCategory.Many ||
+      cardinalBe(pluralOperandsU64(21u64)) != PluralCategory.One ||
+      cardinalBe(pluralOperandsU64(22u64)) != PluralCategory.Few
+  ) {
+    output.println(b"FAIL cardinalOneN/ZeroOneN/Hy/Da/Be")
+    return false
+  }
+
+  // Ru: 1/21 -> One; 2/3/4/22 -> Few; 0/5/11/12/14/20 -> Many; 1.5 -> Other
+  if (
+    cardinalRu(pluralOperandsU64(1u64)) != PluralCategory.One ||
+      cardinalRu(pluralOperandsU64(21u64)) != PluralCategory.One ||
+      cardinalRu(pluralOperandsU64(2u64)) != PluralCategory.Few ||
+      cardinalRu(pluralOperandsU64(4u64)) != PluralCategory.Few ||
+      cardinalRu(pluralOperandsU64(22u64)) != PluralCategory.Few ||
+      cardinalRu(pluralOperandsU64(0u64)) != PluralCategory.Many ||
+      cardinalRu(pluralOperandsU64(5u64)) != PluralCategory.Many ||
+      cardinalRu(pluralOperandsU64(11u64)) != PluralCategory.Many ||
+      cardinalRu(pluralOperandsU64(12u64)) != PluralCategory.Many ||
+      cardinalRu(pluralOperandsU64(14u64)) != PluralCategory.Many ||
+      cardinalRu(pluralOperandsDecimal(1i64, 5u64, 1u8)) != PluralCategory.Other
+  ) {
+    output.println(b"FAIL cardinalRu")
+    return false
+  }
+
+  // Pl: 1 -> One; 2..4, 22..24 -> Few; 0, 5..21 -> Many; 1.5 -> Other
+  if (
+    cardinalPl(pluralOperandsU64(1u64)) != PluralCategory.One ||
+      cardinalPl(pluralOperandsU64(2u64)) != PluralCategory.Few ||
+      cardinalPl(pluralOperandsU64(24u64)) != PluralCategory.Few ||
+      cardinalPl(pluralOperandsU64(0u64)) != PluralCategory.Many ||
+      cardinalPl(pluralOperandsU64(5u64)) != PluralCategory.Many ||
+      cardinalPl(pluralOperandsU64(12u64)) != PluralCategory.Many ||
+      cardinalPl(pluralOperandsU64(21u64)) != PluralCategory.Many ||
+      cardinalPl(pluralOperandsDecimal(1i64, 5u64, 1u8)) != PluralCategory.Other
+  ) {
+    output.println(b"FAIL cardinalPl")
+    return false
+  }
+
+  // Cs: 1 -> One; 2..4 -> Few; 1.5 -> Many; 0/5 -> Other
+  if (
+    cardinalCs(pluralOperandsU64(1u64)) != PluralCategory.One ||
+      cardinalCs(pluralOperandsU64(3u64)) != PluralCategory.Few ||
+      cardinalCs(pluralOperandsDecimal(1i64, 5u64, 1u8)) != PluralCategory.Many ||
+      cardinalCs(pluralOperandsU64(5u64)) != PluralCategory.Other
+  ) {
+    output.println(b"FAIL cardinalCs")
+    return false
+  }
+
+  // Ar 6-way: 0, 1, 2, 3..10/103..110, 11..99/111..199, 100..102/0.5
+  if (
+    cardinalAr(pluralOperandsU64(0u64)) != PluralCategory.Zero ||
+      cardinalAr(pluralOperandsU64(1u64)) != PluralCategory.One ||
+      cardinalAr(pluralOperandsU64(2u64)) != PluralCategory.Two ||
+      cardinalAr(pluralOperandsU64(3u64)) != PluralCategory.Few ||
+      cardinalAr(pluralOperandsU64(10u64)) != PluralCategory.Few ||
+      cardinalAr(pluralOperandsU64(103u64)) != PluralCategory.Few ||
+      cardinalAr(pluralOperandsU64(11u64)) != PluralCategory.Many ||
+      cardinalAr(pluralOperandsU64(99u64)) != PluralCategory.Many ||
+      cardinalAr(pluralOperandsU64(111u64)) != PluralCategory.Many ||
+      cardinalAr(pluralOperandsU64(100u64)) != PluralCategory.Other ||
+      cardinalAr(pluralOperandsU64(101u64)) != PluralCategory.Other ||
+      cardinalAr(pluralOperandsU64(102u64)) != PluralCategory.Other ||
+      cardinalAr(pluralOperandsDecimal(0i64, 5u64, 1u8)) != PluralCategory.Other
+  ) {
+    output.println(b"FAIL cardinalAr")
+    return false
+  }
+
+  // Sl, Lt, Lv, He, Cy, Ga, Ro, Mk
+  if (
+    cardinalSl(pluralOperandsU64(101u64)) != PluralCategory.One ||
+      cardinalSl(pluralOperandsU64(102u64)) != PluralCategory.Two ||
+      cardinalSl(pluralOperandsU64(103u64)) != PluralCategory.Few ||
+      cardinalSl(pluralOperandsDecimal(1i64, 5u64, 1u8)) != PluralCategory.Few ||
+      cardinalSl(pluralOperandsU64(5u64)) != PluralCategory.Other
+  ) {
+    output.println(b"FAIL cardinalSl")
+    return false
+  }
+  if (
+    cardinalLt(pluralOperandsU64(21u64)) != PluralCategory.One ||
+      cardinalLt(pluralOperandsU64(22u64)) != PluralCategory.Few ||
+      cardinalLt(pluralOperandsU64(11u64)) != PluralCategory.Other ||
+      cardinalLt(pluralOperandsDecimal(1i64, 5u64, 1u8)) != PluralCategory.Many
+  ) {
+    output.println(b"FAIL cardinalLt")
+    return false
+  }
+  if (
+    cardinalLv(pluralOperandsU64(0u64)) != PluralCategory.Zero ||
+      cardinalLv(pluralOperandsU64(11u64)) != PluralCategory.Zero ||
+      cardinalLv(pluralOperandsU64(21u64)) != PluralCategory.One ||
+      cardinalLv(pluralOperandsU64(2u64)) != PluralCategory.Other ||
+      cardinalLv(pluralOperandsDecimal(0i64, 11u64, 2u8)) != PluralCategory.Zero ||
+      cardinalLv(pluralOperandsDecimal(0i64, 21u64, 2u8)) != PluralCategory.One
+  ) {
+    output.println(b"FAIL cardinalLv")
+    return false
+  }
+  if (
+    cardinalHe(pluralOperandsU64(1u64)) != PluralCategory.One ||
+      cardinalHe(pluralOperandsDecimal(0i64, 5u64, 1u8)) != PluralCategory.One ||
+      cardinalHe(pluralOperandsU64(2u64)) != PluralCategory.Two ||
+      cardinalHe(pluralOperandsU64(3u64)) != PluralCategory.Other
+  ) {
+    output.println(b"FAIL cardinalHe")
+    return false
+  }
+  if (
+    cardinalCy(pluralOperandsU64(0u64)) != PluralCategory.Zero ||
+      cardinalCy(pluralOperandsU64(1u64)) != PluralCategory.One ||
+      cardinalCy(pluralOperandsU64(2u64)) != PluralCategory.Two ||
+      cardinalCy(pluralOperandsU64(3u64)) != PluralCategory.Few ||
+      cardinalCy(pluralOperandsU64(6u64)) != PluralCategory.Many ||
+      cardinalCy(pluralOperandsU64(4u64)) != PluralCategory.Other
+  ) {
+    output.println(b"FAIL cardinalCy")
+    return false
+  }
+  if (
+    cardinalGa(pluralOperandsU64(1u64)) != PluralCategory.One ||
+      cardinalGa(pluralOperandsU64(2u64)) != PluralCategory.Two ||
+      cardinalGa(pluralOperandsU64(5u64)) != PluralCategory.Few ||
+      cardinalGa(pluralOperandsU64(9u64)) != PluralCategory.Many ||
+      cardinalGa(pluralOperandsU64(11u64)) != PluralCategory.Other
+  ) {
+    output.println(b"FAIL cardinalGa")
+    return false
+  }
+  if (
+    cardinalRo(pluralOperandsU64(1u64)) != PluralCategory.One ||
+      cardinalRo(pluralOperandsU64(0u64)) != PluralCategory.Few ||
+      cardinalRo(pluralOperandsU64(19u64)) != PluralCategory.Few ||
+      cardinalRo(pluralOperandsU64(101u64)) != PluralCategory.Few ||
+      cardinalRo(pluralOperandsU64(20u64)) != PluralCategory.Other
+  ) {
+    output.println(b"FAIL cardinalRo")
+    return false
+  }
+  if (
+    cardinalMk(pluralOperandsU64(1u64)) != PluralCategory.One ||
+      cardinalMk(pluralOperandsU64(21u64)) != PluralCategory.One ||
+      cardinalMk(pluralOperandsU64(11u64)) != PluralCategory.Other ||
+      cardinalMk(pluralOperandsDecimal(0i64, 1u64, 1u8)) != PluralCategory.One
+  ) {
+    output.println(b"FAIL cardinalMk")
+    return false
+  }
+  true
+}
+
+fun testOrdinalsAndDispatch(output: &mut Out): Bool {
+  // En ordinals: 1st, 2nd, 3rd, 4th, 11th, 12th, 13th, 21st, 22nd, 23rd
+  if (
+    ordinalEn(pluralOperandsU64(1u64)) != PluralCategory.One ||
+      ordinalEn(pluralOperandsU64(2u64)) != PluralCategory.Two ||
+      ordinalEn(pluralOperandsU64(3u64)) != PluralCategory.Few ||
+      ordinalEn(pluralOperandsU64(4u64)) != PluralCategory.Other ||
+      ordinalEn(pluralOperandsU64(11u64)) != PluralCategory.Other ||
+      ordinalEn(pluralOperandsU64(12u64)) != PluralCategory.Other ||
+      ordinalEn(pluralOperandsU64(13u64)) != PluralCategory.Other ||
+      ordinalEn(pluralOperandsU64(21u64)) != PluralCategory.One ||
+      ordinalEn(pluralOperandsU64(22u64)) != PluralCategory.Two ||
+      ordinalEn(pluralOperandsU64(23u64)) != PluralCategory.Few
+  ) {
+    output.println(b"FAIL ordinalEn")
+    return false
+  }
+
+  // Cy, Fr, Hu, It, Sv, Uk, Az, Ka, Sq, Ca
+  if (
+    ordinalFr(pluralOperandsU64(1u64)) != PluralCategory.One ||
+      ordinalFr(pluralOperandsU64(2u64)) != PluralCategory.Other ||
+      ordinalCy(pluralOperandsU64(0u64)) != PluralCategory.Zero ||
+      ordinalCy(pluralOperandsU64(8u64)) != PluralCategory.Zero ||
+      ordinalCy(pluralOperandsU64(1u64)) != PluralCategory.One ||
+      ordinalCy(pluralOperandsU64(2u64)) != PluralCategory.Two ||
+      ordinalCy(pluralOperandsU64(4u64)) != PluralCategory.Few ||
+      ordinalCy(pluralOperandsU64(6u64)) != PluralCategory.Many ||
+      ordinalCy(pluralOperandsU64(10u64)) != PluralCategory.Other ||
+      ordinalHu(pluralOperandsU64(5u64)) != PluralCategory.One ||
+      ordinalHu(pluralOperandsU64(2u64)) != PluralCategory.Other ||
+      ordinalIt(pluralOperandsU64(11u64)) != PluralCategory.Many ||
+      ordinalIt(pluralOperandsU64(800u64)) != PluralCategory.Many ||
+      ordinalIt(pluralOperandsU64(12u64)) != PluralCategory.Other ||
+      ordinalSv(pluralOperandsU64(22u64)) != PluralCategory.One ||
+      ordinalSv(pluralOperandsU64(12u64)) != PluralCategory.Other ||
+      ordinalUk(pluralOperandsU64(23u64)) != PluralCategory.Few ||
+      ordinalUk(pluralOperandsU64(13u64)) != PluralCategory.Other ||
+      ordinalAz(pluralOperandsU64(20u64)) != PluralCategory.One ||
+      ordinalAz(pluralOperandsU64(300u64)) != PluralCategory.Few ||
+      ordinalAz(pluralOperandsU64(60u64)) != PluralCategory.Many ||
+      ordinalAz(pluralOperandsU64(10u64)) != PluralCategory.Other ||
+      ordinalKa(pluralOperandsU64(1u64)) != PluralCategory.One ||
+      ordinalKa(pluralOperandsU64(40u64)) != PluralCategory.Many ||
+      ordinalKa(pluralOperandsU64(21u64)) != PluralCategory.Other ||
+      ordinalSq(pluralOperandsU64(1u64)) != PluralCategory.One ||
+      ordinalSq(pluralOperandsU64(24u64)) != PluralCategory.Many ||
+      ordinalSq(pluralOperandsU64(14u64)) != PluralCategory.Other ||
+      ordinalCa(pluralOperandsU64(3u64)) != PluralCategory.One ||
+      ordinalCa(pluralOperandsU64(2u64)) != PluralCategory.Two ||
+      ordinalCa(pluralOperandsU64(4u64)) != PluralCategory.Few ||
+      ordinalCa(pluralOperandsU64(5u64)) != PluralCategory.Other
+  ) {
+    output.println(b"FAIL ordinals")
+    return false
+  }
+
+  // ordinalScn: 8, 11, 80..89, 800..899 -> Many; 79, 90, 799, 900 -> Other
+  if (
+    ordinalScn(pluralOperandsU64(8u64)) != PluralCategory.Many ||
+      ordinalScn(pluralOperandsU64(11u64)) != PluralCategory.Many ||
+      ordinalScn(pluralOperandsU64(80u64)) != PluralCategory.Many ||
+      ordinalScn(pluralOperandsU64(85u64)) != PluralCategory.Many ||
+      ordinalScn(pluralOperandsU64(89u64)) != PluralCategory.Many ||
+      ordinalScn(pluralOperandsU64(800u64)) != PluralCategory.Many ||
+      ordinalScn(pluralOperandsU64(850u64)) != PluralCategory.Many ||
+      ordinalScn(pluralOperandsU64(899u64)) != PluralCategory.Many ||
+      ordinalScn(pluralOperandsU64(79u64)) != PluralCategory.Other ||
+      ordinalScn(pluralOperandsU64(90u64)) != PluralCategory.Other ||
+      ordinalScn(pluralOperandsU64(799u64)) != PluralCategory.Other ||
+      ordinalScn(pluralOperandsU64(900u64)) != PluralCategory.Other
+  ) {
+    output.println(b"FAIL ordinalScn")
+    return false
+  }
+
+  // Dynamic dispatch
+  val compactOneMillion = PluralOperands(1u64, 0u8, 0u8, 0u64, 0u64, 6u8)
+  if (
+    selectCardinal("zh", pluralOperandsU64(1u64)) != PluralCategory.Other ||
+      selectCardinal("en", pluralOperandsU64(1u64)) != PluralCategory.One ||
+      selectCardinal("es", pluralOperandsDecimal(1i64, 0u64, 1u8)) != PluralCategory.One ||
+      selectCardinal("es", pluralOperandsU64(1_000_000u64)) != PluralCategory.Many ||
+      selectCardinal("es", compactOneMillion) != PluralCategory.Many ||
+      selectCardinal("pa", pluralOperandsU64(0u64)) != PluralCategory.One ||
+      selectCardinal("pa", pluralOperandsU64(1u64)) != PluralCategory.One ||
+      selectCardinal("pa", pluralOperandsU64(2u64)) != PluralCategory.Other ||
+      selectCardinal("it", pluralOperandsU64(1_000_000u64)) != PluralCategory.Many ||
+      selectCardinal("it", pluralOperandsDecimal(1i64, 0u64, 1u8)) != PluralCategory.Other ||
+      selectCardinal("ca", pluralOperandsU64(1_000_000u64)) != PluralCategory.Many ||
+      selectCardinal("ca", pluralOperandsDecimal(1i64, 0u64, 1u8)) != PluralCategory.Other ||
+      selectCardinal("hy", pluralOperandsU64(1_000_000u64)) != PluralCategory.Other ||
+      selectCardinal("hy", pluralOperandsU64(0u64)) != PluralCategory.One ||
+      selectCardinal("hy", pluralOperandsU64(1u64)) != PluralCategory.One ||
+      selectCardinal("ff", pluralOperandsU64(1_000_000u64)) != PluralCategory.Other ||
+      selectCardinal("ff", pluralOperandsU64(0u64)) != PluralCategory.One ||
+      selectCardinal("kab", pluralOperandsU64(1_000_000u64)) != PluralCategory.Other ||
+      selectCardinal("kab", pluralOperandsU64(1u64)) != PluralCategory.One ||
+      selectCardinal("da", pluralOperandsDecimal(0i64, 1u64, 1u8)) != PluralCategory.One ||
+      selectCardinal("da", pluralOperandsDecimal(0i64, 5u64, 1u8)) != PluralCategory.One ||
+      selectCardinal("da", pluralOperandsDecimal(1i64, 0u64, 1u8)) != PluralCategory.One ||
+      selectCardinal("da", pluralOperandsDecimal(1i64, 5u64, 1u8)) != PluralCategory.One ||
+      selectCardinal("da", pluralOperandsU64(0u64)) != PluralCategory.Other ||
+      selectCardinal("da", pluralOperandsU64(2u64)) != PluralCategory.Other ||
+      selectCardinal("no", pluralOperandsDecimal(1i64, 0u64, 1u8)) != PluralCategory.One ||
+      selectCardinal("el", pluralOperandsDecimal(1i64, 0u64, 1u8)) != PluralCategory.One ||
+      selectCardinal("bg", pluralOperandsDecimal(1i64, 0u64, 1u8)) != PluralCategory.One ||
+      selectCardinal("be", pluralOperandsDecimal(0i64, 0u64, 1u8)) != PluralCategory.Many ||
+      selectCardinal("be", pluralOperandsDecimal(1i64, 0u64, 1u8)) != PluralCategory.One ||
+      selectCardinal("be", pluralOperandsDecimal(2i64, 0u64, 1u8)) != PluralCategory.Few ||
+      selectCardinal("ar", pluralOperandsU64(2u64)) != PluralCategory.Two ||
+      selectCardinal("ru", pluralOperandsU64(23u64)) != PluralCategory.Few ||
+      selectCardinal("pl", pluralOperandsU64(21u64)) != PluralCategory.Many ||
+      selectOrdinal("en", pluralOperandsU64(23u64)) != PluralCategory.Few ||
+      selectOrdinal("zh", pluralOperandsU64(1u64)) != PluralCategory.Other ||
+      selectOrdinal("cy", pluralOperandsU64(5u64)) != PluralCategory.Many ||
+      selectOrdinal("scn", pluralOperandsU64(85u64)) != PluralCategory.Many ||
+      selectOrdinal("scn", pluralOperandsU64(850u64)) != PluralCategory.Many ||
+      selectOrdinal("scn", pluralOperandsU64(79u64)) != PluralCategory.Other ||
+      selectOrdinal("scn", pluralOperandsU64(900u64)) != PluralCategory.Other
+  ) {
+    output.println(b"FAIL dynamic dispatch")
+    return false
+  }
+  true
+}
+
+fun main(io: Io): U8 {
+  if (!testOperands(io.out)) { return 1u8 }
+  if (!testCardinals(io.out)) { return 1u8 }
+  if (!testOrdinalsAndDispatch(io.out)) { return 1u8 }
+  io.out.println(b"ok i18n plural_test")
+  0u8
+}

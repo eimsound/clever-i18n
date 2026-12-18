@@ -1,0 +1,191 @@
+package i18n.compiler
+
+// Compact binary wire reader & writer for Rust <-> Clever C ABI calls.
+// All integers are little-endian; strings and byte blobs are u32-length-prefixed UTF-8 / raw bytes.
+// Every FFI request and response begins with `WIRE_PROTOCOL_VERSION`.
+
+const WIRE_PROTOCOL_VERSION: U8 = 2u8
+
+data WireReader(val position: U64, val isValid: Bool)
+
+fun wireReaderNew(): WireReader = WireReader(0u64, true)
+
+impl WireReader {
+  fun remaining(&this, buffer: &Bytes): U64 =
+    if (this.position <= buffer.len) { buffer.len - this.position } else { 0u64 }
+
+  fun fail(&mut this) {
+    this = this.copy(isValid = false)
+  }
+
+  fun skip(&mut this, buffer: &Bytes, byteCount: U64) {
+    if (!this.isValid || this.remaining(buffer) < byteCount) {
+      this = this.copy(isValid = false)
+    } else {
+      this = this.copy(position = this.position + byteCount)
+    }
+  }
+
+  fun readU8(&mut this, buffer: &Bytes): U8 {
+    if (!this.isValid || this.position >= buffer.len) {
+      this = this.copy(isValid = false)
+      return 0u8
+    }
+    val value = buffer[this.position]
+    this = this.copy(position = this.position + 1u64)
+    value
+  }
+
+  fun readBool(&mut this, buffer: &Bytes): Bool {
+    val raw = this.readU8(buffer)
+    if (!this.isValid) { return false }
+    if (raw == 0u8) {
+      false
+    } else if (raw == 1u8) {
+      true
+    } else {
+      this = this.copy(isValid = false)
+      false
+    }
+  }
+
+  fun checkVersion(&mut this, buffer: &Bytes): Bool {
+    val version = this.readU8(buffer)
+    if (!this.isValid || version != WIRE_PROTOCOL_VERSION) {
+      this = this.copy(isValid = false)
+      return false
+    }
+    true
+  }
+
+  fun expectVersion(&mut this, buffer: &Bytes) {
+    val matched: Unit? = if (this.checkVersion(buffer)) { Some(()) } else { null }
+    val _ = matched!!
+  }
+
+  fun expectEnd(&this, buffer: &Bytes) {
+    val valid: Unit? = if (this.isValid && this.position == buffer.len) { Some(()) } else { null }
+    val _ = valid!!
+  }
+
+  fun readU16(&mut this, buffer: &Bytes): U16 {
+    if (!this.isValid || this.remaining(buffer) < 2u64) {
+      this = this.copy(isValid = false)
+      return 0u16
+    }
+    val value = buffer.loadLe16(this.position)
+    this = this.copy(position = this.position + 2u64)
+    value
+  }
+
+  fun readU32(&mut this, buffer: &Bytes): U32 {
+    if (!this.isValid || this.remaining(buffer) < 4u64) {
+      this = this.copy(isValid = false)
+      return 0u32
+    }
+    val value = buffer.loadLe32(this.position)
+    this = this.copy(position = this.position + 4u64)
+    value
+  }
+
+  fun readU64(&mut this, buffer: &Bytes): U64 {
+    if (!this.isValid || this.remaining(buffer) < 8u64) {
+      this = this.copy(isValid = false)
+      return 0u64
+    }
+    val value = buffer.loadLe64(this.position)
+    this = this.copy(position = this.position + 8u64)
+    value
+  }
+
+  fun readI64(&mut this, buffer: &Bytes): I64 {
+    val rawBits = this.readU64(buffer)
+    rawBits.truncI64()
+  }
+
+  fun readString(&mut this, buffer: &Bytes): String {
+    val length = this.readU32(buffer).toU64()
+    if (!this.isValid || this.remaining(buffer) < length) {
+      this = this.copy(isValid = false)
+      return ""
+    }
+    val decoded = String.fromUtf8(buffer.sub(this.position, length).toBuf())
+    this = this.copy(position = this.position + length)
+    if (decoded != null) {
+      decoded
+    } else {
+      this = this.copy(isValid = false)
+      ""
+    }
+  }
+
+  fun readOptString(&mut this, buffer: &Bytes): String? {
+    val present = this.readBool(buffer)
+    if (!this.isValid) { return null }
+    if (!present) { return null }
+    this.readString(buffer)
+  }
+
+  fun readStringList(&mut this, buffer: &Bytes): Buf<String> {
+    val count = this.readU32(buffer).toU64()
+    var output = Buf<String>()
+    if (!this.isValid) { return output }
+    var i = 0u64
+    while (i < count && this.isValid) decreases (count - i) {
+      output.push(this.readString(buffer))
+      i = i + 1u64
+    }
+    output
+  }
+}
+
+fun wireWriteHeader(output: &mut Buf<U8>) {
+  output.push(WIRE_PROTOCOL_VERSION)
+}
+
+fun wireWriteU8(output: &mut Buf<U8>, value: U8) {
+  output.push(value)
+}
+
+fun wireWriteU16(output: &mut Buf<U8>, value: U16) {
+  output.pushLe16(value)
+}
+
+fun wireWriteBool(output: &mut Buf<U8>, value: Bool) {
+  output.push(if (value) { 1u8 } else { 0u8 })
+}
+
+fun wireWriteU32(output: &mut Buf<U8>, value: U32) {
+  output.pushLe32(value)
+}
+
+fun wireWriteU64(output: &mut Buf<U8>, value: U64) {
+  output.pushLe64(value)
+}
+
+fun wireWriteI64(output: &mut Buf<U8>, value: I64) {
+  output.pushLe64(value.truncU64())
+}
+
+fun wireWriteString(output: &mut Buf<U8>, text: &String) {
+  val bytes = text.utf8
+  output.pushLe32(bytes.len.checkedU32())
+  output.append(bytes)
+}
+
+fun wireWriteOptString(output: &mut Buf<U8>, text: &String?) {
+  when (text) {
+    is Some -> {
+      wireWriteBool(output, true)
+      wireWriteString(output, text.value)
+    }
+    None -> wireWriteBool(output, false)
+  }
+}
+
+fun wireWriteStringList(output: &mut Buf<U8>, items: &Buf<String>) {
+  output.pushLe32(items.len.checkedU32())
+  for (i in 0u64 until items.len) {
+    wireWriteString(output, items[i])
+  }
+}

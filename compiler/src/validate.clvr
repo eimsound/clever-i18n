@@ -1,0 +1,758 @@
+package i18n.compiler
+
+import i18n.Locale
+
+// Top-level project validation: cross-locale completeness (`E4001`/`E4002`) and CleverLang
+// identifier collisions (`E5001`/`E5002`).
+
+private fun hasExpansionErrors(diagnostics: &Diagnostics): Bool {
+  for (i in 0u64 until diagnostics.items.len) {
+    if (diagnostics.items[i].severity == Severity.Error) {
+      val code = diagnostics.items[i].code
+      if (
+        code == DiagCode.E3001 ||
+          code == DiagCode.E3002 ||
+          code == DiagCode.E3006 ||
+          code == DiagCode.E3007 ||
+          code == DiagCode.E3008
+      ) {
+        return true
+      }
+    }
+  }
+  false
+}
+
+// Marks the locales that another locale falls back to.
+private fun fallbackTargets(graph: &LocaleGraph): Buf<Bool> {
+  var targets = Buf<Bool>()
+  targets.resize(graph.locales.len, false)
+  for (localeIndex in 0u64 until graph.fallbackChains.len) {
+    val chain = graph.fallbackChains[localeIndex].share()
+    for (chainIndex in 1u64 until chain.len) {
+      targets[chain[chainIndex]] = true
+    }
+  }
+  targets
+}
+
+// Inlined per-locale catalogs plus the first source file of each locale, indexed by locale index.
+internal data InlinedLocales(
+  val catalogs: Buf<InlinedLocaleCatalog>,
+  val hasFirstFile: Buf<Bool>,
+  val firstFile: Buf<String>,
+)
+
+// Streaming per-locale lowering and inlining session. Callers feed decoded `AstFile`s one locale
+// at a time in `localeIngestOrder` (fallback targets first, then non-targets) without
+// `validate.clvr` knowing about wire layout or AST group offsets. Only fallback targets keep their
+// raw IR until `finishLocaleInlining`; each non-target locale is lowered first (so the caller can
+// drop its `AstArena` before inlining) and then inlined and truncated out of `raw` via
+// `inlineNonTargetLocale`.
+internal data LocaleInliningSession(
+  val raw: RawArena,
+  val rawCatalogs: Buf<LocaleCatalog>,
+  val loweringDiagnostics: Buf<Diagnostics>,
+  val hasFirstFile: Buf<Bool>,
+  val firstFile: Buf<String>,
+  val inlinedCatalogs: Buf<InlinedLocaleCatalog>,
+  val inlineDiagnostics: Buf<Diagnostics>,
+  val isFallbackTarget: Buf<Bool>,
+  val ingested: Buf<Bool>,
+  val remainingTargets: U64,
+  val pendingNonTarget: U64?,
+  val pendingNonTargetMark: RawArenaMark,
+  val failed: Bool,
+)
+
+private fun expectSessionInvariant(condition: Bool) {
+  val valid: Unit? = if (condition) { Some(()) } else { null }
+  val _ = valid!!
+}
+
+internal fun localeInliningSessionNew(
+  graph: &LocaleGraph,
+  initialFailed: Bool,
+): LocaleInliningSession {
+  val localeCount = graph.locales.len
+  val targets = fallbackTargets(graph)
+  var targetCount = 0u64
+  var rawCatalogs = Buf<LocaleCatalog>()
+  var loweringDiagnostics = Buf<Diagnostics>()
+  var hasFirstFile = Buf<Bool>()
+  var firstFile = Buf<String>()
+  var inlinedCatalogs = Buf<InlinedLocaleCatalog>()
+  var inlineDiagnostics = Buf<Diagnostics>()
+  var ingested = Buf<Bool>()
+  for (i in 0u64 until localeCount) {
+    if (targets[i]) { targetCount = targetCount + 1u64 }
+    rawCatalogs.push(localeCatalogNew())
+    loweringDiagnostics.push(diagnosticsNew())
+    hasFirstFile.push(false)
+    firstFile.push("")
+    inlinedCatalogs.push(InlinedLocaleCatalog(Buf<InlinedMessage>(), strIndexNew()))
+    inlineDiagnostics.push(diagnosticsNew())
+    ingested.push(false)
+  }
+  LocaleInliningSession(
+    rawArenaNew(),
+    rawCatalogs,
+    loweringDiagnostics,
+    hasFirstFile,
+    firstFile,
+    inlinedCatalogs,
+    inlineDiagnostics,
+    targets,
+    ingested,
+    targetCount,
+    null,
+    RawArenaMark(0u64, 0u64, 0u64),
+    initialFailed,
+  )
+}
+
+// Returns locale indices in the required two-pass ingestion order: fallback targets first, then
+// non-targets.
+internal fun localeIngestOrder(session: &LocaleInliningSession): Buf<U64> {
+  val localeCount = session.isFallbackTarget.len
+  var order = Buf<U64>.withCapacity(localeCount)
+  for (localeIndex in 0u64 until localeCount) {
+    if (session.isFallbackTarget[localeIndex]) { order.push(localeIndex) }
+  }
+  for (localeIndex in 0u64 until localeCount) {
+    if (!session.isFallbackTarget[localeIndex]) { order.push(localeIndex) }
+  }
+  order
+}
+
+internal fun localeIsFallbackTarget(session: &LocaleInliningSession, localeIndex: U64): Bool =
+  session.isFallbackTarget[localeIndex]
+
+internal fun recordMissingLocaleSource(
+  session: &mut LocaleInliningSession,
+  configuration: &ProjectConfig,
+  localeIndex: U64,
+  tag: &String,
+) {
+  expectSessionInvariant(session.pendingNonTarget == null)
+  expectSessionInvariant(localeIndex < session.ingested.len && !session.ingested[localeIndex])
+  if (session.isFallbackTarget[localeIndex]) {
+    session.remainingTargets = session.remainingTargets - 1u64
+  } else {
+    expectSessionInvariant(session.remainingTargets == 0u64)
+  }
+  session.ingested[localeIndex] = true
+  var diagnostics = diagnosticsNew()
+  diagnostics.push(
+    diagError(DiagCode.E1005, "no `.ftl` sources loaded for configured locale `$tag`")
+      .withOptFile(configuration.hasConfigurationPath, configuration.configurationPath.share()),
+  )
+  session.loweringDiagnostics[localeIndex] = diagnostics
+  session.failed = true
+}
+
+// Lowers one locale's already-decoded `.ftl` AST files into `session.raw`. Callers must drop the
+// locale's `AstArena` after this returns and then call `inlineNonTargetLocale` for non-targets so
+// AST, raw IR, and inlined IR are not held simultaneously.
+internal partial fun lowerLocaleIntoSession(
+  session: &mut LocaleInliningSession,
+  localeIndex: U64,
+  files: &Buf<AstFile>,
+  ast: &AstArena,
+) {
+  expectSessionInvariant(session.pendingNonTarget == null)
+  expectSessionInvariant(localeIndex < session.ingested.len && !session.ingested[localeIndex])
+  val isTarget = session.isFallbackTarget[localeIndex]
+  if (isTarget) {
+    session.remainingTargets = session.remainingTargets - 1u64
+  } else {
+    expectSessionInvariant(session.remainingTargets == 0u64)
+  }
+  val mark = session.raw.mark()
+  if (files.len > 0u64 && files[0u64].hasFile) {
+    session.hasFirstFile[localeIndex] = true
+    session.firstFile[localeIndex] = files[0u64].file.share()
+  }
+  var diagnostics = diagnosticsNew()
+  val resources = lowerLocaleAstFiles(files, ast, session.raw, diagnostics)
+  session.rawCatalogs[localeIndex] = mergeLocaleResources(resources)
+  val localeFailed = diagnostics.hasErrors()
+  session.loweringDiagnostics[localeIndex] = diagnostics
+  if (localeFailed) { session.failed = true }
+  session.ingested[localeIndex] = true
+  if (!isTarget) {
+    session.pendingNonTarget = Some(localeIndex)
+    session.pendingNonTargetMark = mark
+  }
+}
+
+// Inlines the most recently lowered non-target locale and truncates its raw IR out of
+// `session.raw`, keeping peak raw IR bounded to fallback targets plus one locale.
+internal partial fun inlineNonTargetLocale(
+  session: &mut LocaleInliningSession,
+  configuration: &ProjectConfig,
+  graph: &LocaleGraph,
+  localeIndex: U64,
+  inlinedArena: &mut InlinedArena,
+) {
+  expectSessionInvariant(session.remainingTargets == 0u64)
+  expectSessionInvariant(
+    localeIndex < session.isFallbackTarget.len && !session.isFallbackTarget[localeIndex],
+  )
+  expectSessionInvariant(session.pendingNonTarget == Some(localeIndex))
+  if (!session.failed) {
+    var inlineDiagnostics = diagnosticsNew()
+    val inlinedCatalog = resolveAndInlineLocale(
+      localeIndex,
+      configuration.useIsolating,
+      graph,
+      session.rawCatalogs,
+      session.raw,
+      inlinedArena,
+      inlineDiagnostics,
+    )
+    session.inlinedCatalogs[localeIndex] = inlinedCatalog
+    session.inlineDiagnostics[localeIndex] = inlineDiagnostics
+  }
+  session.rawCatalogs[localeIndex] = localeCatalogNew()
+  session.raw.truncate(session.pendingNonTargetMark)
+  session.pendingNonTarget = null
+}
+
+// Finishes inlining fallback-target locales and flushes diagnostics in configured locale order
+// (all lowering diagnostics before expansion diagnostics, which any invalid locale suppresses).
+internal partial fun finishLocaleInlining(
+  session: &mut LocaleInliningSession,
+  configuration: &ProjectConfig,
+  graph: &LocaleGraph,
+  inlinedArena: &mut InlinedArena,
+  diagnostics: &mut Diagnostics,
+): InlinedLocales? {
+  expectSessionInvariant(session.pendingNonTarget == null)
+  expectSessionInvariant(session.remainingTargets == 0u64)
+  val localeCount = graph.locales.len
+  if (!session.failed) {
+    for (localeIndex in 0u64 until localeCount) {
+      if (session.isFallbackTarget[localeIndex]) {
+        var inlineDiagnostics = diagnosticsNew()
+        val inlinedCatalog = resolveAndInlineLocale(
+          localeIndex,
+          configuration.useIsolating,
+          graph,
+          session.rawCatalogs,
+          session.raw,
+          inlinedArena,
+          inlineDiagnostics,
+        )
+        session.inlinedCatalogs[localeIndex] = inlinedCatalog
+        session.inlineDiagnostics[localeIndex] = inlineDiagnostics
+      }
+    }
+  }
+
+  for (localeIndex in 0u64 until localeCount) {
+    diagnostics.items.append(session.loweringDiagnostics[localeIndex].items)
+  }
+  if (session.failed) { return null }
+  for (localeIndex in 0u64 until localeCount) {
+    diagnostics.items.append(session.inlineDiagnostics[localeIndex].items)
+  }
+  InlinedLocales(
+    session.inlinedCatalogs.share(),
+    session.hasFirstFile.share(),
+    session.firstFile.share(),
+  )
+}
+
+// Reports messages and attributes that the default locale does not define (`E4002`).
+private fun reportOrphanEntries(
+  locales: &Buf<ValidatedLocale>,
+  defaultIndex: U64,
+  inlinedByLocale: &Buf<InlinedLocaleCatalog>,
+  specifications: &Buf<CanonicalEntrySpec>,
+  diagnostics: &mut Diagnostics,
+) {
+  val defaultTag = locales[defaultIndex].tag.share()
+  var canonicalKeys = Set<String>()
+  for (i in 0u64 until specifications.len) {
+    val _ = canonicalKeys.add(specifications[i].ftlKey.share())
+  }
+
+  for (localeIndex in 0u64 until locales.len) {
+    if (localeIndex != defaultIndex) {
+      val localeTag = locales[localeIndex].tag.share()
+      val messages = inlinedByLocale[localeIndex].messages.share()
+      for (messageIndex in 0u64 until messages.len) {
+        val messageId = messages[messageIndex].id.share()
+        val hasFile = messages[messageIndex].hasFile
+        val file = messages[messageIndex].file.share()
+        if (messages[messageIndex].hasValue && !canonicalKeys.contains(messageId)) {
+          diagnostics.push(
+            diagError(
+              DiagCode.E4002,
+              "orphan message `$messageId` in locale `$localeTag` does not exist in default locale `$defaultTag`",
+            )
+              .withOptFile(hasFile, file.share())
+              .withSpan(messages[messageIndex].span)
+              .withHelp(
+                "add `$messageId` to default locale `$defaultTag` or remove it from `$localeTag`",
+              ),
+          )
+        }
+        val attributes = messages[messageIndex].attributes.share()
+        for (attributeIndex in 0u64 until attributes.len) {
+          val ftlKey = "$messageId.${attributes[attributeIndex].id}"
+          if (!canonicalKeys.contains(ftlKey)) {
+            diagnostics.push(
+              diagError(
+                DiagCode.E4002,
+                "orphan attribute `$ftlKey` in locale `$localeTag` does not exist in default locale `$defaultTag`",
+              )
+                .withOptFile(hasFile, file.share())
+                .withSpan(attributes[attributeIndex].span)
+                .withHelp(
+                  "add `$ftlKey` to default locale `$defaultTag` or remove it from `$localeTag`",
+                ),
+            )
+          }
+        }
+      }
+    }
+  }
+}
+
+// Maps each canonical entry to its CleverLang method name, reporting reserved names (`E5002`) and
+// collisions (`E5001`).
+private fun assignMethodNames(
+  specifications: &Buf<CanonicalEntrySpec>,
+  diagnostics: &mut Diagnostics,
+): Buf<String> {
+  var seenMethods = Map<String, U64>()
+  var seenMethodKeys = Buf<String>()
+  var methodNames = Buf<String>()
+
+  for (i in 0u64 until specifications.len) {
+    val attributeOption: String? =
+      if (specifications[i].hasAttribute) { Some(specifications[i].attributeId.share()) } else { null }
+    val ftlKey = specifications[i].ftlKey.share()
+    val methodName = entryToCamelCase(specifications[i].messageId, attributeOption)
+    if (
+      !isValidCleverIdent(methodName) ||
+        isCleverKeyword(methodName) ||
+        isReservedLocaleMethod(methodName)
+    ) {
+      diagnostics.push(
+        diagError(
+          DiagCode.E5002,
+          "entry `$ftlKey` maps to reserved CleverLang identifier `$methodName`",
+        )
+          .withOptFile(specifications[i].defaultHasFile, specifications[i].defaultFile.share())
+          .withSpan(specifications[i].defaultSpan)
+          .withHelp(
+            "rename `$ftlKey` so its camelCase CleverLang method name does not collide with `$methodName`",
+          ),
+      )
+    } else {
+      val previousOption = seenMethods.get(methodName)
+      when (previousOption) {
+        is Some -> {
+          val previousKey = seenMethodKeys[previousOption.value].share()
+          diagnostics.push(
+            diagError(
+              DiagCode.E5001,
+              "entry `$ftlKey` collides with `$previousKey` (both map to CleverLang method `$methodName`)",
+            )
+              .withOptFile(specifications[i].defaultHasFile, specifications[i].defaultFile.share())
+              .withSpan(specifications[i].defaultSpan)
+              .withHelp("rename one of the Fluent keys or attributes to avoid the camelCase collision"),
+          )
+        }
+        None -> {
+          seenMethods.set(methodName.share(), seenMethodKeys.len)
+          seenMethodKeys.push(ftlKey.share())
+        }
+      }
+    }
+    methodNames.push(methodName)
+  }
+  methodNames
+}
+
+// A locale without its own definition of an entry, and the ancestor locale it falls back to.
+private data EntryFallback(val locale: String, val ancestor: String)
+
+// Per-entry sources: defining locales (default locale first) and locales resolved by fallback.
+private data EntrySources(val inputs: Buf<EntryLocaleInput>, val fallbacks: Buf<EntryFallback>)
+
+private fun entryLocaleInput(tag: &String, hit: &EntryLookupHit): EntryLocaleInput =
+  EntryLocaleInput(
+    tag.share(),
+    hit.hasFile,
+    hit.file.share(),
+    hit.span,
+    hit.patternIndex,
+    cloneMessageAnns(hit.annotations),
+  )
+
+private fun findFallbackAncestor(
+  chain: &Buf<U64>,
+  specification: &CanonicalEntrySpec,
+  locales: &Buf<ValidatedLocale>,
+  defaultIndex: U64,
+  inlinedByLocale: &Buf<InlinedLocaleCatalog>,
+): String {
+  for (chainIndex in 1u64 until chain.len) {
+    val candidateIndex = chain[chainIndex]
+    val hit = lookupInlinedEntry(
+      inlinedByLocale[candidateIndex],
+      specification.messageId,
+      specification.hasAttribute,
+      specification.attributeId,
+    )
+    if (hit.found) { return locales[candidateIndex].tag.share() }
+  }
+  locales[defaultIndex].tag.share()
+}
+
+// Finds which locales define `specification`; the rest are missing (`E4001`) or resolved by fallback,
+// depending on `missing_key_policy`.
+private fun collectEntrySources(
+  configuration: &ProjectConfig,
+  graph: &LocaleGraph,
+  locales: &Buf<ValidatedLocale>,
+  inlined: &InlinedLocales,
+  specification: &CanonicalEntrySpec,
+  diagnostics: &mut Diagnostics,
+): EntrySources {
+  val defaultIndex = graph.defaultIndex
+  var inputs = Buf<EntryLocaleInput>()
+  var fallbacks = Buf<EntryFallback>()
+
+  val defaultHit = lookupInlinedEntry(
+    inlined.catalogs[defaultIndex],
+    specification.messageId,
+    specification.hasAttribute,
+    specification.attributeId,
+  )
+  inputs.push(entryLocaleInput(locales[defaultIndex].tag, defaultHit))
+
+  for (localeIndex in 0u64 until locales.len) {
+    if (localeIndex != defaultIndex) {
+      val localeTag = locales[localeIndex].tag.share()
+      val hit = lookupInlinedEntry(
+        inlined.catalogs[localeIndex],
+        specification.messageId,
+        specification.hasAttribute,
+        specification.attributeId,
+      )
+      if (hit.found) {
+        inputs.push(entryLocaleInput(localeTag, hit))
+      } else {
+        when (configuration.missingKeyPolicy) {
+          MissingKeyPolicy.Error -> {
+            val hasLocaleFile = inlined.hasFirstFile[localeIndex]
+            val errorFile = if (hasLocaleFile) {
+              inlined.firstFile[localeIndex].share()
+            } else {
+              configuration.configurationPath.share()
+            }
+            diagnostics.push(
+              diagError(
+                DiagCode.E4001,
+                "missing translation for `${specification.ftlKey}` in locale `$localeTag`",
+              )
+                .withOptFile(hasLocaleFile || configuration.hasConfigurationPath, errorFile)
+                .withHelp(
+                  "add `${specification.ftlKey}` to locale `$localeTag` or set `missing_key_policy = \"fallback\"`",
+                ),
+            )
+          }
+          MissingKeyPolicy.Fallback -> {
+            val ancestor = findFallbackAncestor(
+              graph.fallbackChains[localeIndex],
+              specification,
+              locales,
+              defaultIndex,
+              inlined.catalogs,
+            )
+            fallbacks.push(EntryFallback(localeTag, ancestor))
+          }
+        }
+      }
+    }
+  }
+  EntrySources(inputs, fallbacks)
+}
+
+private partial fun buildSharedEntryCalls(
+  inlinedArena: &InlinedArena,
+  validatedArena: &mut ValidatedArena,
+  helpers: &mut HelperRegistry,
+  specification: &CanonicalEntrySpec,
+  typed: &TypedEntryOutput,
+  entry: &ValidatedEntry,
+  fold: &EntryPatternFold,
+  enums: &Buf<EnumDef>,
+  diagnostics: &mut Diagnostics,
+): Buf<SharedCallSlot> {
+  var sharedCalls = Buf<SharedCallSlot>()
+  if (entryIsAllStaticText(entry, validatedArena)) { return sharedCalls }
+
+  var parameterIndexByName = Map<String, U64>()
+  for (parameterIndex in 0u64 until typed.parameters.len) {
+    parameterIndexByName.set(typed.parameters[parameterIndex].name.share(), parameterIndex)
+  }
+
+  for (k in 0u64 until typed.patternsByLocale.len) {
+    val validatedPatternIndex = typed.patternsByLocale[k].patternIndex
+    val inlinedPatternIndex = typed.patternsByLocale[k].inlinedPatternIndex
+    if (!validatedArena.patterns[validatedPatternIndex].isStatic) {
+      var uses = 0u64
+      for (j in 0u64 until fold.patternByLocale.len) {
+        if (fold.patternByLocale[j] == validatedPatternIndex) { uses = uses + 1u64 }
+      }
+      val needsShare =
+        inlinedArena.isReferencedPattern[inlinedPatternIndex] ||
+        (validatedPatternIndex != fold.defaultFoldPatternIndex && uses >= 2u64)
+      if (needsShare) {
+        val callIndex = makeMessageCall(
+          inlinedArena,
+          validatedArena,
+          helpers,
+          specification.ftlKey,
+          inlinedPatternIndex,
+          false,
+          parameterIndexByName,
+          typed.resolutions,
+          specification.defaultHasFile,
+          specification.defaultFile,
+          enums,
+          diagnostics,
+        )
+        sharedCalls.push(SharedCallSlot(validatedPatternIndex, callIndex))
+      }
+    }
+  }
+  sharedCalls
+}
+
+private partial fun buildValidatedEntry(
+  validatedArena: &ValidatedArena,
+  specification: &CanonicalEntrySpec,
+  methodName: &String,
+  typed: &TypedEntryOutput,
+  fallbacks: &Buf<EntryFallback>,
+): ValidatedEntry {
+  var patternByLocale = Map<String, U64>()
+  var implementations = Buf<ValidatedEntryImpl>()
+  for (k in 0u64 until typed.patternsByLocale.len) {
+    val locale = typed.patternsByLocale[k].canonicalLocale.share()
+    val patternIndex = typed.patternsByLocale[k].patternIndex
+    patternByLocale.set(locale.share(), patternIndex)
+    implementations.push(ValidatedEntryImpl(locale.share(), locale, false, patternIndex))
+  }
+  for (k in 0u64 until fallbacks.len) {
+    val ancestor = fallbacks[k].ancestor.share()
+    val patternIndex = patternByLocale.get(ancestor)!!
+    implementations.push(
+      ValidatedEntryImpl(fallbacks[k].locale.share(), ancestor, true, patternIndex),
+    )
+  }
+
+  var usesFormatter = false
+  for (k in 0u64 until implementations.len) {
+    if (patternUsesFormatter(validatedArena, implementations[k].patternIndex)) {
+      usesFormatter = true
+    }
+  }
+
+  ValidatedEntry(
+    specification.ftlKey.share(),
+    specification.messageId.share(),
+    specification.hasAttribute,
+    specification.attributeId.share(),
+    methodName.share(),
+    typed.parameters.share(),
+    usesFormatter,
+    implementations,
+  )
+}
+
+private fun cloneProjectConfig(configuration: &ProjectConfig): ProjectConfig = ProjectConfig(
+  configuration.useIsolating,
+  configuration.missingKeyPolicy,
+  configuration.hasPackage,
+  configuration.packageName.share(),
+  configuration.localeEnum.share(),
+  configuration.hasConfigurationPath,
+  configuration.configurationPath.share(),
+)
+
+// Prepared project validation context (phases 0-5). Read-only during per-entry validation so
+// callers can stream entries into downstream consumers (such as `CodeEmitter`) without coupling
+// `validate.clvr` to `codegen.clvr`.
+internal data PreparedProject(
+  val defaultIndex: U64,
+  val graph: LocaleGraph,
+  val locales: Buf<ValidatedLocale>,
+  val inlined: InlinedLocales,
+  val inlinedArena: InlinedArena,
+  val specifications: Buf<CanonicalEntrySpec>,
+  val methodNames: Buf<String>,
+  val ready: Bool,
+)
+
+internal data ValidatedEntryStep(
+  val hasEntry: Bool,
+  val entry: ValidatedEntry,
+  val fold: EntryPatternFold,
+  val sharedCalls: Buf<SharedCallSlot>,
+)
+
+private fun emptyValidatedEntryStep(): ValidatedEntryStep = ValidatedEntryStep(
+  false,
+  ValidatedEntry("", "", false, "", "", Buf<ParamDef>(), false, Buf<ValidatedEntryImpl>()),
+  EntryPatternFold(Buf<U64>(), 0u64, 0u64),
+  Buf<SharedCallSlot>(),
+)
+
+private fun failedPreparedProject(): PreparedProject =
+  PreparedProject(
+    0u64,
+    LocaleGraph(
+      0u64,
+      Buf<Locale>(),
+      Buf<String>(),
+      strIndexNew(),
+      Buf<Buf<U64>>(),
+    ),
+    Buf<ValidatedLocale>(),
+    InlinedLocales(Buf<InlinedLocaleCatalog>(), Buf<Bool>(), Buf<String>()),
+    inlinedArenaNew(),
+    Buf<CanonicalEntrySpec>(),
+    Buf<String>(),
+    false,
+  )
+
+// Runs phases 4-5 (canonical entry catalog, orphan detection, method-name assignment) over
+// already-inlined locales and returns a `PreparedProject` ready to validate entries one at a time.
+internal fun finalizePreparedProject(
+  graph: &LocaleGraph,
+  locales: &Buf<ValidatedLocale>,
+  inlined: InlinedLocales,
+  inlinedArena: InlinedArena,
+  diagnostics: &mut Diagnostics,
+): PreparedProject {
+  val hadExpansionErrors = hasExpansionErrors(diagnostics)
+
+  // 4. Build canonical entry catalog from `default_locale` and detect orphans (`E4002`).
+  val specifications = buildCanonicalEntries(inlined.catalogs[graph.defaultIndex])
+  reportOrphanEntries(locales, graph.defaultIndex, inlined.catalogs, specifications, diagnostics)
+
+  // 5. Validate CleverLang method names & detect entry collisions (`E5001` / `E5002`).
+  val methodNames = assignMethodNames(specifications, diagnostics)
+  if (hadExpansionErrors) { return failedPreparedProject() }
+
+  PreparedProject(
+    graph.defaultIndex,
+    cloneLocaleGraph(graph),
+    locales.share(),
+    inlined,
+    inlinedArena,
+    specifications,
+    methodNames,
+    true,
+  )
+}
+
+// Validates entry `entryIndex` into `validatedArena`. When `buildEntry` is true and the project is still valid,
+// returns a populated `ValidatedEntryStep` (`hasEntry = true`) with the validated entry, its
+// majority-folding decision, and (when `wantSharedCalls` is true) any shared helper calls.
+// Newly lowered helpers are queued in `helpers.pendingHelpers`.
+internal partial fun validatePreparedEntry(
+  prepared: &PreparedProject,
+  configuration: &ProjectConfig,
+  validatedArena: &mut ValidatedArena,
+  helpers: &mut HelperRegistry,
+  enums: &mut Buf<EnumDef>,
+  usedTypeNames: &mut Map<String, U64>,
+  usedTypeOwners: &mut Buf<String>,
+  diagnostics: &mut Diagnostics,
+  valid: &mut Bool,
+  entryIndex: U64,
+  wantSharedCalls: Bool,
+  buildEntry: Bool,
+): ValidatedEntryStep {
+  val firstOwnDiagnostic = diagnostics.len()
+  val sources = collectEntrySources(
+    configuration,
+    prepared.graph,
+    prepared.locales,
+    prepared.inlined,
+    prepared.specifications[entryIndex],
+    diagnostics,
+  )
+  val typedOption = inferAndTypecheckEntry(
+    prepared.inlinedArena,
+    validatedArena,
+    helpers,
+    prepared.specifications[entryIndex].ftlKey,
+    prepared.specifications[entryIndex].messageId,
+    prepared.specifications[entryIndex].hasAttribute,
+    prepared.specifications[entryIndex].attributeId,
+    sources.inputs,
+    enums,
+    usedTypeNames,
+    usedTypeOwners,
+    diagnostics,
+  )
+  if (diagnostics.hasErrorsSince(firstOwnDiagnostic)) { valid = false }
+  if (valid && buildEntry) {
+    when (typedOption) {
+      is Some -> {
+        val entry = buildValidatedEntry(
+          validatedArena,
+          prepared.specifications[entryIndex],
+          prepared.methodNames[entryIndex],
+          typedOption.value,
+          sources.fallbacks,
+        )
+        val fold = computeEntryPatternFold(entry, prepared.locales)
+        val sharedCalls = if (wantSharedCalls) {
+          buildSharedEntryCalls(
+            prepared.inlinedArena,
+            validatedArena,
+            helpers,
+            prepared.specifications[entryIndex],
+            typedOption.value,
+            entry,
+            fold,
+            enums,
+            diagnostics,
+          )
+        } else {
+          Buf<SharedCallSlot>()
+        }
+        return ValidatedEntryStep(true, entry, fold, sharedCalls)
+      }
+      None -> {}
+    }
+  }
+  emptyValidatedEntryStep()
+}
+
+internal fun buildValidatedProject(
+  prepared: &PreparedProject,
+  configuration: &ProjectConfig,
+  enums: Buf<EnumDef>,
+  entries: Buf<ValidatedEntry>,
+  validatedArena: ValidatedArena,
+): ValidatedProject = ValidatedProject(
+  cloneProjectConfig(configuration),
+  prepared.locales.share(),
+  prepared.defaultIndex,
+  enums,
+  prepared.specifications.len,
+  entries,
+  validatedArena,
+)

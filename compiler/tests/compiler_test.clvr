@@ -1,0 +1,865 @@
+package i18n.compiler
+
+import i18n.*
+
+private fun testWire(): String? {
+  var buffer = Bytes()
+  wireWriteHeader(buffer)
+  wireWriteU8(buffer, 42u8)
+  wireWriteU16(buffer, 513u16)
+  wireWriteBool(buffer, true)
+  wireWriteBool(buffer, false)
+  wireWriteU32(buffer, 123456u32)
+  wireWriteU64(buffer, 9876543210u64)
+  wireWriteI64(buffer, -424242i64)
+  wireWriteString(buffer, "zh_hant_tw")
+  var inputItems = Buf<String>()
+  inputItems.push("en")
+  inputItems.push("zh-Hans")
+  wireWriteStringList(buffer, inputItems)
+
+  var reader = wireReaderNew()
+  if (!reader.checkVersion(buffer)) { return Some("wire version") }
+  if (reader.readU8(buffer) != 42u8) { return Some("wire u8") }
+  if (reader.readU16(buffer) != 513u16) { return Some("wire u16") }
+  if (!reader.readBool(buffer)) { return Some("wire bool true") }
+  if (reader.readBool(buffer)) { return Some("wire bool false") }
+  if (reader.readU32(buffer) != 123456u32) { return Some("wire u32") }
+  if (reader.readU64(buffer) != 9876543210u64) { return Some("wire u64") }
+  if (reader.readI64(buffer) != -424242i64) { return Some("wire i64") }
+  if (reader.readString(buffer) != "zh_hant_tw") { return Some("wire string") }
+  val outputItems = reader.readStringList(buffer)
+  if (
+    !reader.isValid ||
+      outputItems.len != 2u64 ||
+      outputItems[0u64] != "en" ||
+      outputItems[1u64] != "zh-Hans"
+  ) {
+    return Some("wire list")
+  }
+
+  var badVersion = Bytes()
+  wireWriteU8(badVersion, WIRE_PROTOCOL_VERSION +% 1u8)
+  var versionReader = wireReaderNew()
+  if (versionReader.checkVersion(badVersion) || versionReader.isValid) {
+    return Some("wire bad version")
+  }
+
+  var skipReader = wireReaderNew()
+  skipReader.skip(buffer, 6u64)
+  if (skipReader.readU32(buffer) != 123456u32) { return Some("wire skip") }
+  skipReader.skip(buffer, buffer.len)
+  if (skipReader.isValid) { return Some("wire skip past end") }
+  null
+}
+
+private fun writeOneFileGroup(buffer: &mut Buf<U8>, tag: &String, hasSyntaxErrors: Bool) {
+  var group = Bytes()
+  wireWriteU32(group, 1u32)
+  wireWriteBool(group, true)
+  wireWriteString(group, "$tag.ftl")
+  wireWriteString(group, "")
+  wireWriteU32(group, 0u32)
+  wireWriteU32(group, 0u32)
+  wireWriteString(buffer, tag)
+  wireWriteBool(buffer, hasSyntaxErrors)
+  wireWriteU64(buffer, group.len)
+  buffer.append(group)
+}
+
+// Locale groups are indexed without decoding, then read back by position in any order.
+private partial fun testLocaleAstGroups(): String? {
+  var buffer = Bytes()
+  wireWriteU32(buffer, 2u32)
+  writeOneFileGroup(buffer, "ar", false)
+  writeOneFileGroup(buffer, "en", true)
+
+  var reader = wireReaderNew()
+  val groups = readLocaleAstGroups(reader, buffer)
+  if (!reader.isValid || reader.position != buffer.len || groups.len != 2u64) {
+    return Some("locale groups index")
+  }
+  if (groups[0u64].canonicalTag != "ar" || groups[1u64].canonicalTag != "en") {
+    return Some("locale groups tags")
+  }
+  if (groups[0u64].hasSyntaxErrors || !groups[1u64].hasSyntaxErrors) {
+    return Some("locale groups hasSyntaxErrors")
+  }
+  var ast = astArenaNew()
+  val englishFilesOption =
+    readLocaleAstFiles(buffer, groups[1u64].position, groups[1u64].byteLength, ast)
+  val arabicFilesOption =
+    readLocaleAstFiles(buffer, groups[0u64].position, groups[0u64].byteLength, ast)
+  val englishFiles = when (englishFilesOption) {
+    is Some -> englishFilesOption.value.share()
+    None -> return Some("locale group en decode failed")
+  }
+  val arabicFiles = when (arabicFilesOption) {
+    is Some -> arabicFilesOption.value.share()
+    None -> return Some("locale group ar decode failed")
+  }
+  if (englishFiles.len != 1u64 || englishFiles[0u64].file != "en.ftl") {
+    return Some("locale group en")
+  }
+  if (arabicFiles.len != 1u64 || arabicFiles[0u64].file != "ar.ftl") {
+    return Some("locale group ar")
+  }
+  null
+}
+
+private partial fun testWireFailFast(): String? {
+  // Invalid bool byte (> 1) must fail reader.
+  var badBool = Bytes()
+  wireWriteU8(badBool, 2u8)
+  var boolReader = wireReaderNew()
+  {
+    val _ = boolReader.readBool(badBool)
+  }
+  if (boolReader.isValid) { return Some("wire invalid bool") }
+
+  // Unknown AstEntry tag must fail reader.
+  var badEntry = Bytes()
+  wireWriteBool(badEntry, false)
+  wireWriteString(badEntry, "a = x")
+  wireWriteU32(badEntry, 0u32)
+  wireWriteU32(badEntry, 1u32)
+  wireWriteU8(badEntry, 99u8)
+  var entryReader = wireReaderNew()
+  var entryAst = astArenaNew()
+  {
+    val _ = readAstFile(entryReader, badEntry, entryAst)
+  }
+  if (entryReader.isValid) { return Some("wire unknown AstEntry tag") }
+
+  // Unknown FluentWireErrorKind discriminant must fail reader.
+  var badErrorKind = Bytes()
+  wireWriteBool(badErrorKind, false)
+  wireWriteString(badErrorKind, "a = x")
+  wireWriteU32(badErrorKind, 1u32)
+  wireWriteU8(badErrorKind, 77u8)
+  var errorReader = wireReaderNew()
+  var errorAst = astArenaNew()
+  {
+    val _ = readAstFile(errorReader, badErrorKind, errorAst)
+  }
+  if (errorReader.isValid) { return Some("wire unknown FluentWireErrorKind") }
+
+  // Unknown AstInlineExpr tag must fail reader.
+  var badInline = Bytes()
+  wireWriteBool(badInline, false)
+  wireWriteString(badInline, "a = x")
+  wireWriteU32(badInline, 0u32)
+  wireWriteU32(badInline, 1u32)
+  wireWriteU8(badInline, 0u8)
+  writeSlice(badInline, 0u32, 1u32)
+  wireWriteU32(badInline, 0u32)
+  wireWriteBool(badInline, true)
+  wireWriteU32(badInline, 1u32)
+  wireWriteU8(badInline, 1u8) // placeable
+  wireWriteU8(badInline, 0u8) // inline expr
+  wireWriteU8(badInline, 42u8) // unknown inline tag
+  var inlineReader = wireReaderNew()
+  var inlineAst = astArenaNew()
+  {
+    val _ = readAstFile(inlineReader, badInline, inlineAst)
+  }
+  if (inlineReader.isValid) { return Some("wire unknown AstInlineExpr tag") }
+
+  null
+}
+
+private fun writeSlice(buffer: &mut Buf<U8>, start: U32, end: U32) {
+  wireWriteU32(buffer, start)
+  wireWriteU32(buffer, end)
+}
+
+private fun isVariableAt(expression: &AstInlineExpr, name: &String, start: U64): Bool =
+  when (expression) {
+    is AstInlineExpr.VariableReference ->
+      expression.id.text == name &&
+      expression.id.start == start &&
+      expression.id.end == start + name.utf8.len
+    else -> false
+  }
+
+// AST text is decoded from source ranges, and equal names share one string.
+private partial fun testAstSlices(): String? {
+  var buffer = Bytes()
+  wireWriteBool(buffer, false)
+  wireWriteString(buffer, "a = é{ \$n }{ \$n }")
+  wireWriteU32(buffer, 0u32)
+  wireWriteU32(buffer, 1u32)
+  wireWriteU8(buffer, 0u8)
+  writeSlice(buffer, 0u32, 1u32)
+  wireWriteU32(buffer, 0u32)
+  wireWriteBool(buffer, true)
+  wireWriteU32(buffer, 3u32)
+  wireWriteU8(buffer, 0u8)
+  writeSlice(buffer, 4u32, 6u32)
+  for (i in 0u32 until 2u32) {
+    wireWriteU8(buffer, 1u8)
+    wireWriteU8(buffer, 0u8)
+    wireWriteU8(buffer, 2u8)
+    writeSlice(buffer, 9u32 + i * 6u32, 10u32 + i * 6u32)
+  }
+  wireWriteU32(buffer, 0u32)
+
+  var reader = wireReaderNew()
+  var ast = astArenaNew()
+  val file = readAstFile(reader, buffer, ast)
+  if (!reader.isValid || reader.position != buffer.len || file.entries.len != 1u64) {
+    return Some("ast file")
+  }
+  if (ast.patterns[0u64].elements[0u64].slice.text != "é") { return Some("ast text slice") }
+  if (ast.names.keys.len != 1u64 || ast.names.keys[0u64] != "n") { return Some("ast names") }
+  for (i in 0u64 until 2u64) {
+    if (!isVariableAt(ast.inlines[i], "n", 9u64 + i * 6u64)) { return Some("ast variable") }
+  }
+  null
+}
+
+private fun testStrIndex(): String? {
+  var index = strIndexNew()
+  for (i in 0u64 until 24u64) {
+    val key = "k${23u64 - i}"
+    strIndexInsert(index, key, i * 10u64)
+  }
+  strIndexInsert(index, "k0", 999u64)
+
+  if (strIndexGet(index, "k0") != Some(999u64)) { return Some("strIndex overwrite") }
+  if (strIndexGet(index, "k10") != Some(130u64)) { return Some("strIndex lookup") }
+  if (strIndexGet(index, "nope") != null) { return Some("strIndex miss") }
+
+  val order = strIndexSortedPositions(index)
+  if (order.len != 24u64) { return Some("strIndex sorted len") }
+  if (index.keys[order[0u64]] != "k0") { return Some("strIndex sorted first") }
+  if (index.keys[order[1u64]] != "k1") { return Some("strIndex sorted second") }
+  if (index.keys[order[2u64]] != "k10") { return Some("strIndex sorted lex") }
+  null
+}
+
+private fun testDiagnostics(): String? {
+  val source = sourceText("hello\n你好世界\n")
+  val span = sourceSpanFromOffset(source, 9u64, 12u64)
+  if (span.line != 2u32 || span.column != 2u32) { return Some("span utf8 line/col") }
+  val diagnostic = diagError(DiagCode.E3001, "unknown term `-x`")
+    .withFile("locales/en/main.ftl")
+    .withSpan(span)
+    .withHelp("define `-x`")
+  val expected =
+    "error[E3001]: unknown term `-x`\n  --> locales/en/main.ftl:2:2\n  help: define `-x`"
+  if (diagnostic.render() != expected) { return Some("diag render") }
+  null
+}
+
+// Every offset must match a straight scan from the start of the text.
+private fun spanMatchesScan(text: String): Bool {
+  val source = sourceText(text)
+  val bytes = source.text.utf8
+  for (offset in 0u64 until bytes.len + 3u64) {
+    var line = 1u64
+    var column = 1u64
+    var alignedOffset = if (offset < bytes.len) { offset } else { bytes.len }
+    while (
+      alignedOffset > 0u64 &&
+        alignedOffset < bytes.len &&
+        (bytes[alignedOffset] & 0xC0u8) == 0x80u8
+    ) decreases (alignedOffset) {
+      alignedOffset = alignedOffset - 1u64
+    }
+    for (i in 0u64 until alignedOffset) {
+      if (bytes[i] == 10u8) {
+        line = line + 1u64
+        column = 1u64
+      } else if ((bytes[i] & 0xC0u8) != 0x80u8) {
+        column = column + 1u64
+      }
+    }
+    val span = sourceSpanFromOffset(source, offset, offset + 1u64)
+    if (
+      span.start.toU64() != alignedOffset ||
+        span.line.toU64() != line ||
+        span.column.toU64() != column
+    ) {
+      return false
+    }
+  }
+  true
+}
+
+private fun repeatStr(text: &String, count: U64): String {
+  var output = Bytes()
+  for (i in 0u64 until count) { output.append(text.utf8) }
+  String(output)
+}
+
+private fun testSourceSpans(): String? {
+  if (!spanMatchesScan("")) { return Some("span empty") }
+  if (!spanMatchesScan("\n")) { return Some("span lone newline") }
+  if (!spanMatchesScan("\n\n\na\n\nbc")) { return Some("span blank lines") }
+  if (!spanMatchesScan("a = 1\r\nb = 2\r\n")) { return Some("span crlf") }
+  if (!spanMatchesScan("ключ = ж\n你好 = 世界\n\n😀x\nend")) { return Some("span utf8") }
+  // Lines longer than one `CHAR_BLOCK`, with characters straddling block boundaries.
+  val mixed = repeatStr("xж你😀", 70u64)
+  val ascii = repeatStr("y", 600u64)
+  if (!spanMatchesScan("ab\n$mixed\n$ascii")) { return Some("span long lines") }
+  if (!spanMatchesScan(repeatStr("x", 512u64))) { return Some("span block-aligned length") }
+  null
+}
+
+// Resuming from an earlier offset must give the same answer as scanning from the start.
+private fun testCallContexts(): String? {
+  val text =
+    "# { -a(\na = { -t(x: \"}(\\\"\",\r\n  y: { NUMBER(\$n\nb = { -t.g(1) ->\n  [x] { f(\n *[y] z\n }\n}\n# { NUMBER(\nc = { DATETIME (\$d, \n"
+  val source = sourceText(text)
+  var resumed = callContextScannerNew()
+  var seenTerm = false
+  var seenBuiltin = false
+  for (offset in 0u64 until source.text.len + 2u64) {
+    var fresh = callContextScannerNew()
+    val context = resumed.classifyAt(source, offset)
+    if (context != fresh.classifyAt(source, offset)) { return Some("call context at $offset") }
+    if (context == CallContext.Term) { seenTerm = true }
+    if (context == CallContext.BuiltinFunction) { seenBuiltin = true }
+  }
+  if (!seenTerm || !seenBuiltin) { return Some("call context kinds") }
+  null
+}
+
+private fun testIdent(): String? {
+  if (!isCleverKeyword("fun") || !isCleverKeyword("when") || !isCleverKeyword("val")) {
+    return Some("keywords")
+  }
+  if (isCleverKeyword("type") || isCleverKeyword("value") || isCleverKeyword("count")) {
+    return Some("contextual non-keywords")
+  }
+  if (!isValidCleverIdent("hello_1") || isValidCleverIdent("1abc")) {
+    return Some("valid ident")
+  }
+  if (!isValidCleverTypeIdent("AppLocale") || isValidCleverTypeIdent("appLocale")) {
+    return Some("valid type ident")
+  }
+  if (toPascalCase("zh-Hant-TW") != "ZhHantTw") { return Some("toPascalCase") }
+  if (toCamelCase("items-count") != "itemsCount") { return Some("toCamelCase") }
+  val attributeOption: String? = Some("aria-label")
+  if (entryToCamelCase("login-btn", attributeOption) != "loginBtnAriaLabel") {
+    return Some("entryToCamelCase")
+  }
+  if (!isReservedTypeName("String") || !isReservedLocaleMethod("toTag")) {
+    return Some("reserved names")
+  }
+  if (
+    !isReservedTypeName("Slice") ||
+      !isReservedTypeName("Vec") ||
+      !isReservedTypeName("Secret") ||
+      !isReservedTypeName("Map") ||
+      !isReservedTypeName("Set") ||
+      !isReservedTypeName("FastF32") ||
+      !isReservedTypeName("Eq") ||
+      !isReservedTypeName("Show") ||
+      !isReservedTypeName("Ord") ||
+      !isReservedTypeName("Ordering") ||
+      !isReservedTypeName("Io") ||
+      !isReservedTypeName("Fs") ||
+      !isReservedTypeName("Net") ||
+      !isReservedTypeName("Args") ||
+      !isReservedTypeName("Clock")
+  ) {
+    return Some("reserved builtin types")
+  }
+  if (
+    !isReservedLocaleMethod("copy") ||
+      !isReservedLocaleMethod("discriminant") ||
+      !isReservedLocaleMethod("eq") ||
+      !isReservedLocaleMethod("show")
+  ) {
+    return Some("reserved locale methods")
+  }
+  if (!isReservedRuntimeHelper("buildString")) {
+    return Some("reserved runtime helper buildString")
+  }
+  if (isCleverKeyword("import") || isCleverKeyword("impl") || isCleverKeyword("trait")) {
+    return Some("contextual identifiers must remain non-keywords")
+  }
+  null
+}
+
+private fun testPluralMeta(): String? {
+  if (resolveCardinalRule("en") != CardinalRuleId.En) { return Some("resolveCardinalRule en") }
+  if (resolveCardinalRule("ar") != CardinalRuleId.Ar) { return Some("resolveCardinalRule ar") }
+  if (resolveOrdinalRule("en") != OrdinalRuleId.En) { return Some("resolveOrdinalRule en") }
+  if (cardinalRuleFn("en") != "cardinalEn") { return Some("cardinalEn") }
+  if (cardinalRuleFn("ru") != "cardinalRu") { return Some("cardinalRu") }
+  if (cardinalRuleFn("ar") != "cardinalAr") { return Some("cardinalAr") }
+  if (cardinalRuleFn("zh") != "cardinalOther") { return Some("cardinalZh") }
+  if (ordinalRuleFn("en") != "ordinalEn") { return Some("ordinalEn") }
+  var cardinalCount = 0u64
+  var seenCardinalMk = false
+  for (rawDiscriminant in 0u64 until 256u64) {
+    val ruleOption = CardinalRuleId.fromDiscriminant(rawDiscriminant.truncU8())
+    when (ruleOption) {
+      is Some -> {
+        val ruleName = cardinalRuleFnName(ruleOption.value)
+        if (!isPluralRuleFn(ruleName) || !isReservedRuntimeHelper(ruleName)) {
+          return Some("isPluralRuleFn cardinal $ruleName")
+        }
+        if (ruleOption.value == CardinalRuleId.Mk) { seenCardinalMk = true }
+        cardinalCount = cardinalCount + 1u64
+      }
+      None -> {}
+    }
+  }
+  var ordinalCount = 0u64
+  var seenOrdinalCa = false
+  for (rawDiscriminant in 0u64 until 256u64) {
+    val ruleOption = OrdinalRuleId.fromDiscriminant(rawDiscriminant.truncU8())
+    when (ruleOption) {
+      is Some -> {
+        val ruleName = ordinalRuleFnName(ruleOption.value)
+        if (!isPluralRuleFn(ruleName) || !isReservedRuntimeHelper(ruleName)) {
+          return Some("isPluralRuleFn ordinal $ruleName")
+        }
+        if (ruleOption.value == OrdinalRuleId.Ca) { seenOrdinalCa = true }
+        ordinalCount = ordinalCount + 1u64
+      }
+      None -> {}
+    }
+  }
+  if (cardinalCount != 23u64 || ordinalCount != 13u64 || !seenCardinalMk || !seenOrdinalCa) {
+    return Some("isPluralRuleFn rule counts")
+  }
+  if (
+    isPluralRuleFn("") ||
+      isPluralRuleFn("cardinal") ||
+      isPluralRuleFn("ordinal") ||
+      isPluralRuleFn("cardinalUnknown") ||
+      isPluralRuleFn("ordinalUnknown") ||
+      isPluralRuleFn("buildString")
+  ) {
+    return Some("isPluralRuleFn non-rule strings")
+  }
+  val englishCategories = validCardinalCategories("en")
+  val chineseCategories = validCardinalCategories("zh")
+  val arabicCategories = validCardinalCategories("ar")
+  if (!containsPluralCategory(englishCategories, PluralCategory.One)) { return Some("en has one") }
+  if (containsPluralCategory(chineseCategories, PluralCategory.One)) { return Some("zh no one") }
+  if (!containsPluralCategory(arabicCategories, PluralCategory.Few)) { return Some("ar has few") }
+  val operandsOne = decimalFromI64(1i64).toPluralOperands()
+  val operandsTwo = decimalFromI64(2i64).toPluralOperands()
+  if (evalPluralOperands("en", PluralKind.Cardinal, operandsOne) != PluralCategory.One) {
+    return Some("eval en cardinal 1")
+  }
+  if (evalPluralOperands("en", PluralKind.Ordinal, operandsTwo) != PluralCategory.Two) {
+    return Some("eval en ordinal 2")
+  }
+  null
+}
+
+private fun writeWireLocaleEntry(
+  buffer: &mut Buf<U8>,
+  tag: &String,
+  language: &String,
+  script: &String,
+  region: &String,
+  variant: &String,
+) {
+  wireWriteString(buffer, tag)
+  wireWriteString(buffer, language)
+  wireWriteString(buffer, script)
+  wireWriteString(buffer, region)
+  wireWriteString(buffer, variant)
+}
+
+private fun writeWireChain(buffer: &mut Buf<U8>, items: &Buf<U64>) {
+  wireWriteU32(buffer, items.len.checkedU32())
+  for (i in 0u64 until items.len) {
+    wireWriteU64(buffer, items[i])
+  }
+}
+
+private fun testValidatedLocaleGraphWire(): String? {
+  // Valid 2-locale graph (`en` default, `zh-Hans` -> `en`) decodes cleanly.
+  var validBuffer = Bytes()
+  wireWriteU64(validBuffer, 0u64)
+  wireWriteU32(validBuffer, 2u32)
+  writeWireLocaleEntry(validBuffer, "en", "en", "", "", "")
+  writeWireLocaleEntry(validBuffer, "zh-Hans", "zh", "Hans", "", "")
+  wireWriteU32(validBuffer, 2u32)
+  var chainEn = Buf<U64>()
+  chainEn.push(0u64)
+  var chainZh = Buf<U64>()
+  chainZh.push(1u64)
+  chainZh.push(0u64)
+  writeWireChain(validBuffer, chainEn)
+  writeWireChain(validBuffer, chainZh)
+  var validReader = wireReaderNew()
+  val validGraph = readValidatedLocaleGraph(validReader, validBuffer)
+  if (
+    !validReader.isValid ||
+      validReader.position != validBuffer.len ||
+      validGraph.defaultIndex != 0u64 ||
+      validGraph.locales.len != 2u64
+  ) {
+    return Some("validated locale graph valid roundtrip")
+  }
+
+  // Wrong chain start (`chain[0] != localeIndex`) must fail reader.
+  var badStart = Bytes()
+  wireWriteU64(badStart, 0u64)
+  wireWriteU32(badStart, 2u32)
+  writeWireLocaleEntry(badStart, "en", "en", "", "", "")
+  writeWireLocaleEntry(badStart, "fr", "fr", "", "", "")
+  wireWriteU32(badStart, 2u32)
+  writeWireChain(badStart, chainEn)
+  var wrongStartChain = Buf<U64>()
+  wrongStartChain.push(0u64)
+  writeWireChain(badStart, wrongStartChain)
+  var badStartReader = wireReaderNew()
+  {
+    val _ = readValidatedLocaleGraph(badStartReader, badStart)
+  }
+  if (badStartReader.isValid) { return Some("validated locale graph wrong chain start") }
+
+  // Wrong chain end (`chain.last != defaultIndex`) must fail reader.
+  var badEnd = Bytes()
+  wireWriteU64(badEnd, 0u64)
+  wireWriteU32(badEnd, 2u32)
+  writeWireLocaleEntry(badEnd, "en", "en", "", "", "")
+  writeWireLocaleEntry(badEnd, "fr", "fr", "", "", "")
+  wireWriteU32(badEnd, 2u32)
+  writeWireChain(badEnd, chainEn)
+  var wrongEndChain = Buf<U64>()
+  wrongEndChain.push(1u64)
+  writeWireChain(badEnd, wrongEndChain)
+  var badEndReader = wireReaderNew()
+  {
+    val _ = readValidatedLocaleGraph(badEndReader, badEnd)
+  }
+  if (badEndReader.isValid) { return Some("validated locale graph wrong chain end") }
+
+  // Duplicate index inside a chain (`[1, 1, 0]`) must fail reader.
+  var dupChain = Bytes()
+  wireWriteU64(dupChain, 0u64)
+  wireWriteU32(dupChain, 2u32)
+  writeWireLocaleEntry(dupChain, "en", "en", "", "", "")
+  writeWireLocaleEntry(dupChain, "fr", "fr", "", "", "")
+  wireWriteU32(dupChain, 2u32)
+  writeWireChain(dupChain, chainEn)
+  var duplicatedChain = Buf<U64>()
+  duplicatedChain.push(1u64)
+  duplicatedChain.push(1u64)
+  duplicatedChain.push(0u64)
+  writeWireChain(dupChain, duplicatedChain)
+  var dupChainReader = wireReaderNew()
+  {
+    val _ = readValidatedLocaleGraph(dupChainReader, dupChain)
+  }
+  if (dupChainReader.isValid) { return Some("validated locale graph duplicate chain entry") }
+
+  // Non-canonical tag (`zh_hans`) must fail reader.
+  var nonCanonical = Bytes()
+  wireWriteU64(nonCanonical, 0u64)
+  wireWriteU32(nonCanonical, 1u32)
+  writeWireLocaleEntry(nonCanonical, "zh_hans", "zh", "Hans", "", "")
+  wireWriteU32(nonCanonical, 1u32)
+  writeWireChain(nonCanonical, chainEn)
+  var nonCanonicalReader = wireReaderNew()
+  {
+    val _ = readValidatedLocaleGraph(nonCanonicalReader, nonCanonical)
+  }
+  if (nonCanonicalReader.isValid) { return Some("validated locale graph non-canonical tag") }
+
+  // Empty tag (`""`) must fail reader.
+  var emptyTag = Bytes()
+  wireWriteU64(emptyTag, 0u64)
+  wireWriteU32(emptyTag, 1u32)
+  writeWireLocaleEntry(emptyTag, "", "", "", "", "")
+  wireWriteU32(emptyTag, 1u32)
+  writeWireChain(emptyTag, chainEn)
+  var emptyTagReader = wireReaderNew()
+  {
+    val _ = readValidatedLocaleGraph(emptyTagReader, emptyTag)
+  }
+  if (emptyTagReader.isValid) { return Some("validated locale graph empty tag") }
+
+  // Mismatched subtag fields (`en-US` with region `GB`) must fail reader.
+  var badSubtag = Bytes()
+  wireWriteU64(badSubtag, 0u64)
+  wireWriteU32(badSubtag, 1u32)
+  writeWireLocaleEntry(badSubtag, "en-US", "en", "", "GB", "")
+  wireWriteU32(badSubtag, 1u32)
+  writeWireChain(badSubtag, chainEn)
+  var badSubtagReader = wireReaderNew()
+  {
+    val _ = readValidatedLocaleGraph(badSubtagReader, badSubtag)
+  }
+  if (badSubtagReader.isValid) { return Some("validated locale graph mismatched subtags") }
+
+  null
+}
+
+private fun testLocaleGraph(): String? {
+  var locales = Buf<String>()
+  locales.push("en")
+  locales.push("zh-Hans")
+  locales.push("zh-Hant-TW")
+  locales.push("zh-Hant")
+
+  val fallbacks = Buf<CustomFallbackEntry>()
+  val graphResult = buildLocaleGraph("en", locales, fallbacks, false, "")
+  when (graphResult) {
+    is Err -> return Some("valid locale graph")
+    is Ok -> {
+      val chain = graphResult.value.fallbackChains[2u64].share()
+      if (chain.len != 3u64 || chain[0u64] != 2u64 || chain[1u64] != 3u64 || chain[2u64] != 0u64) {
+        return Some("fallback chain zh-Hant-TW")
+      }
+    }
+  }
+
+  var cyclicLocales = Buf<String>()
+  cyclicLocales.push("en")
+  cyclicLocales.push("fr")
+  cyclicLocales.push("de")
+  var cyclicFallbacks = Buf<CustomFallbackEntry>()
+  var frenchTargets = Buf<String>()
+  frenchTargets.push("de")
+  var germanTargets = Buf<String>()
+  germanTargets.push("fr")
+  cyclicFallbacks.push(CustomFallbackEntry("fr", frenchTargets))
+  cyclicFallbacks.push(CustomFallbackEntry("de", germanTargets))
+  val cycleResult = buildLocaleGraph("en", cyclicLocales, cyclicFallbacks, false, "")
+  when (cycleResult) {
+    is Ok -> return Some("cycle should fail")
+    is Err -> {
+      if (cycleResult.error.items.len == 0u64 || cycleResult.error.items[0u64].code != DiagCode.E1004) {
+        return Some("cycle E1004")
+      }
+    }
+  }
+  null
+}
+
+private fun testStarter(): String? {
+  val validPackage = validatePackageName("app.i18n")
+  val invalidSelfPackage = validatePackageName("self.i18n")
+  val invalidKeywordPackage = validatePackageName("app.when")
+  if (!(validPackage is Ok)) { return Some("valid pkg") }
+  if (!(invalidSelfPackage is Err)) { return Some("reject self pkg") }
+  if (!(invalidKeywordPackage is Err)) { return Some("reject kw pkg") }
+  val configuration = buildStarterConfig("zh-Hans", true, "app.i18n")
+  if (configuration.utf8.len == 0u64) { return Some("starter config non-empty") }
+  val englishFtl = buildStarterFtl("en")
+  val chineseFtl = buildStarterFtl("zh")
+  if (englishFtl == chineseFtl) { return Some("en vs zh starter ftl differ") }
+  null
+}
+
+private fun testOptionValidatorsAndEscape(): String? {
+  val span = SourceSpan(0u32, 1u32, 1u32, 1u32)
+  var numberArguments = Buf<RawNamedArg>()
+  numberArguments.push(RawNamedArg("style", RawLiteral.Str("currency", span), span))
+  numberArguments.push(RawNamedArg("currency", RawLiteral.Str("usd", span), span))
+  var firstDiagnostics = diagnosticsNew()
+  val numberResult = validateNumberOptions(numberArguments, span, false, "", firstDiagnostics)
+  when (numberResult) {
+    None -> return Some("valid currency options")
+    is Some -> {
+      if (numberResult.value.style != NumberStyle.Currency || numberResult.value.currency != "USD") {
+        return Some("currency normalized")
+      }
+    }
+  }
+
+  var invalidNumberArguments = Buf<RawNamedArg>()
+  invalidNumberArguments.push(
+    RawNamedArg(
+      "minimumFractionDigits",
+      RawLiteral.Num("3", NumberValue.Int(3i64), span),
+      span,
+    ),
+  )
+  invalidNumberArguments.push(
+    RawNamedArg(
+      "maximumFractionDigits",
+      RawLiteral.Num("1", NumberValue.Int(1i64), span),
+      span,
+    ),
+  )
+  var secondDiagnostics = diagnosticsNew()
+  val invalidNumberResult =
+    validateNumberOptions(invalidNumberArguments, span, false, "", secondDiagnostics)
+  if (
+    invalidNumberResult != null ||
+      secondDiagnostics.items.len == 0u64 ||
+      secondDiagnostics.items[0u64].code != DiagCode.E3008
+  ) {
+    return Some("minFrac > maxFrac E3008")
+  }
+
+  var invalidDateTimeArguments = Buf<RawNamedArg>()
+  invalidDateTimeArguments.push(RawNamedArg("dateStyle", RawLiteral.Str("short", span), span))
+  invalidDateTimeArguments.push(RawNamedArg("year", RawLiteral.Str("numeric", span), span))
+  var thirdDiagnostics = diagnosticsNew()
+  val invalidDateTimeResult =
+    validateDateTimeOptions(invalidDateTimeArguments, false, "", thirdDiagnostics)
+  if (
+    invalidDateTimeResult != null ||
+      thirdDiagnostics.items.len == 0u64 ||
+      thirdDiagnostics.items[0u64].code != DiagCode.E3008
+  ) {
+    return Some("dateStyle + skeleton E3008")
+  }
+
+  val escaped = escapeCleverString("a\"b\\c\$d\ne")
+  if (escaped != "\"a\\\"b\\\\c\\\$d\\ne\"") { return Some("escapeCleverString") }
+  null
+}
+
+private fun repeatedBytes(byte: U8, count: U64): Bytes {
+  var output = Bytes()
+  for (i in 0u64 until count) {
+    output.push(byte)
+  }
+  output
+}
+
+private fun textRangeOf(element: &InlinedElement): ArenaRange? = when (element) {
+  is InlinedElement.Text -> Some(ArenaRange(element.start, element.end))
+  else -> null
+}
+
+// The only element of `builder`, which must be text.
+private fun onlyTextRange(builder: &PatternBuilder): ArenaRange {
+  if (builder.elements.len != 1u64) { return ArenaRange(1u64, 0u64) }
+  textRangeOf(builder.elements[0u64]) ?: ArenaRange(1u64, 0u64)
+}
+
+private fun sameRange(range: ArenaRange, start: U64, end: U64): Bool =
+  range.start == start && range.end == end
+
+private fun arenaText(inlinedArena: &InlinedArena, range: ArenaRange): Bytes =
+  if (range.start > range.end || range.end > inlinedArena.text.len) {
+    Bytes()
+  } else {
+    inlinedArena.text.sub(range.start, range.end - range.start).toBuf()
+  }
+
+// Long text is stored once, a hash collision is not mistaken for equal text, and text a splice
+// frees is neither shared nor still findable.
+private fun testLongTextDedup(): String? {
+  val firstText = repeatedBytes(120u8, 100u64)
+  val secondText = repeatedBytes(121u8, 100u64)
+  var firstArena = inlinedArenaNew()
+  var firstBuilder = patternBuilderNew(1u64, true)
+  firstBuilder.addText(firstText)
+  firstBuilder.endText(firstArena)
+  if (!sameRange(onlyTextRange(firstBuilder), 0u64, 100u64)) {
+    return Some("dedup: first long text")
+  }
+  var secondBuilder = patternBuilderNew(1u64, true)
+  secondBuilder.addText(firstText)
+  secondBuilder.endText(firstArena)
+  if (!sameRange(onlyTextRange(secondBuilder), 0u64, 100u64) || firstArena.text.len != 100u64) {
+    return Some("dedup: equal long text is shared")
+  }
+  // A short text is copied.
+  var shortBuilder = patternBuilderNew(1u64, true)
+  shortBuilder.addText(repeatedBytes(120u8, 63u64))
+  shortBuilder.endText(firstArena)
+  if (!sameRange(onlyTextRange(shortBuilder), 100u64, 163u64)) {
+    return Some("dedup: short text is copied")
+  }
+
+  // `secondText` collides with `firstText` in the index.
+  seedTextIndexEntry(firstArena, longTextHash(secondText), ArenaRange(0u64, 100u64))
+  var collidingBuilder = patternBuilderNew(1u64, true)
+  collidingBuilder.addText(secondText)
+  collidingBuilder.endText(firstArena)
+  val collidingRange = onlyTextRange(collidingBuilder)
+  if (!sameRange(
+    collidingRange,
+    163u64,
+    263u64
+  ) || arenaText(firstArena, collidingRange) != secondText) {
+    return Some("dedup: hash collision taken for equal text")
+  }
+
+  // A spliced pattern of just its own long text frees it, and it can no longer be found.
+  var secondArena = inlinedArenaNew()
+  var child = patternBuilderNew(1u64, true)
+  child.addText(firstText)
+  child.endText(secondArena)
+  val childIndex = secondArena.addPattern(child.elements, zeroSpan())
+  var parent = patternBuilderNew(1u64, true)
+  parent.splice(secondArena, childIndex)
+  if (secondArena.text.len != 0u64) { return Some("dedup: spliced text is freed") }
+  // Its index entry went with it, so looking it up again does not reach past the arena's text.
+  var again = patternBuilderNew(1u64, true)
+  again.addText(firstText)
+  again.endText(secondArena)
+  val againRange = onlyTextRange(again)
+  if (!sameRange(againRange, 0u64, 100u64) || arenaText(secondArena, againRange) != firstText) {
+    return Some("dedup: freed text is not found again")
+  }
+
+  // A spliced pattern whose text is shared keeps it.
+  var thirdArena = inlinedArenaNew()
+  var owner = patternBuilderNew(1u64, true)
+  owner.addText(firstText)
+  owner.endText(thirdArena)
+  var sharer = patternBuilderNew(1u64, true)
+  sharer.addText(firstText)
+  sharer.endText(thirdArena)
+  val sharerIndex = thirdArena.addPattern(sharer.elements, zeroSpan())
+  var host = patternBuilderNew(1u64, true)
+  host.splice(thirdArena, sharerIndex)
+  // Text added next goes after the shared text instead of over it.
+  var after = patternBuilderNew(1u64, true)
+  after.addText(secondText)
+  after.endText(thirdArena)
+  host.endText(thirdArena)
+  if (
+    !sameRange(onlyTextRange(after), 100u64, 200u64) ||
+      !sameRange(onlyTextRange(host), 0u64, 100u64) ||
+      arenaText(thirdArena, onlyTextRange(owner)) != firstText ||
+      arenaText(thirdArena, onlyTextRange(after)) != secondText
+  ) {
+    return Some("dedup: shared text survives a splice")
+  }
+  null
+}
+
+private fun firstFailOf(first: String?, second: String?): String? =
+  if (first != null) { first } else { second }
+
+partial fun main(io: Io): U8 {
+  var failure = testWire()
+  failure = firstFailOf(failure, testLocaleAstGroups())
+  failure = firstFailOf(failure, testWireFailFast())
+  failure = firstFailOf(failure, testAstSlices())
+  failure = firstFailOf(failure, testStrIndex())
+  failure = firstFailOf(failure, testDiagnostics())
+  failure = firstFailOf(failure, testSourceSpans())
+  failure = firstFailOf(failure, testCallContexts())
+  failure = firstFailOf(failure, testIdent())
+  failure = firstFailOf(failure, testPluralMeta())
+  failure = firstFailOf(failure, testLocaleGraph())
+  failure = firstFailOf(failure, testValidatedLocaleGraphWire())
+  failure = firstFailOf(failure, testStarter())
+  failure = firstFailOf(failure, testOptionValidatorsAndEscape())
+  failure = firstFailOf(failure, testLongTextDedup())
+
+  val failureSnapshot = failure
+  when (failureSnapshot) {
+    is Some -> {
+      val message = "FAIL: ${failureSnapshot.value}"
+      io.out.println(message.utf8)
+      return 1u8
+    }
+    None -> {}
+  }
+
+  io.out.println(b"ok i18n.compiler compiler_test (16 suites)")
+  0u8
+}

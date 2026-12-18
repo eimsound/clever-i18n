@@ -1,0 +1,331 @@
+package i18n.compiler
+
+// `# @param` / `# @plural` annotation parsing (`E3005`).
+
+private fun stripDirectivePrefix(trimmed: &String, directive: &String): String? {
+  val trimmedBytes = trimmed.utf8
+  val directiveBytes = directive.utf8
+  if (trimmedBytes.len < directiveBytes.len) { return null }
+  for (i in 0u64 until directiveBytes.len) {
+    if (trimmedBytes[i] != directiveBytes[i]) { return null }
+  }
+  if (trimmedBytes.len == directiveBytes.len) { return "" }
+  val next = trimmedBytes[directiveBytes.len]
+  if (isAsciiSpace(next) || next == 58u8) {
+    val rest = sliceStringBytes(trimmedBytes, directiveBytes.len, trimmedBytes.len)
+    trimStr(rest)
+  } else {
+    null
+  }
+}
+
+private fun parsePluralKindStr(text: &String): PluralKind? {
+  if (text == "cardinal") { return PluralKind.Cardinal }
+  if (text == "ordinal") { return PluralKind.Ordinal }
+  null
+}
+
+private fun parseParamType(
+  diagnostics: &mut Diagnostics,
+  hasFile: Bool,
+  file: &String,
+  typeText: &String,
+  span: SourceSpan,
+): ParamTypeAnnotation? {
+  if (typeText == "String") { return ParamTypeAnnotation.String }
+  if (typeText == "I64") { return ParamTypeAnnotation.I64 }
+  if (typeText == "U64") { return ParamTypeAnnotation.U64 }
+  if (typeText == "Decimal") { return ParamTypeAnnotation.Decimal }
+  if (typeText == "DateTime") { return ParamTypeAnnotation.DateTime }
+
+  val typeBytes = typeText.utf8
+  if (
+    typeBytes.len >= 6u64 &&
+      sliceEqAscii(typeBytes, 0u64, 5u64, "Enum(") &&
+      typeBytes[typeBytes.len - 1u64] == 41u8
+  ) {
+    val inner = sliceStringBytes(typeBytes, 5u64, typeBytes.len - 1u64)
+    val innerTrimmed = trimStr(inner)
+    if (innerTrimmed.len == 0u64) {
+      emitDiag(
+        diagnostics,
+        hasFile,
+        file,
+        DiagCode.E3005,
+        span,
+        "empty `Enum()` type in `@param` directive",
+        true,
+        "list at least one variant, e.g. `Enum(admin, guest)`",
+      )
+      return null
+    }
+    var variants = Buf<String>()
+    var seen = Set<String>()
+    val innerBytes = inner.utf8
+    var segmentStart = 0u64
+    var done = false
+    var index = 0u64
+    while (!done) decreases (innerBytes.len + 1u64 - index) {
+      val atEnd = index >= innerBytes.len
+      if (atEnd || innerBytes[index] == 44u8) {
+        val rawPart = sliceStringBytes(innerBytes, segmentStart, index)
+        val variant = trimStr(rawPart)
+        if (!isValidFluentIdent(variant)) {
+          emitDiag(
+            diagnostics,
+            hasFile,
+            file,
+            DiagCode.E3005,
+            span,
+            "invalid enum variant `$variant` in `@param` type `$typeText`",
+            true,
+            "enum variants must be non-empty Fluent identifiers separated by `,`",
+          )
+          return null
+        }
+        if (seen.contains(variant)) {
+          emitDiag(
+            diagnostics,
+            hasFile,
+            file,
+            DiagCode.E3005,
+            span,
+            "duplicate enum variant `$variant` in `@param` type `$typeText`",
+            false,
+            "",
+          )
+          return null
+        }
+        val _ = seen.add(variant.share())
+        variants.push(variant)
+        segmentStart = index + 1u64
+        if (atEnd) { done = true }
+      }
+      if (!done) { index = index + 1u64 }
+    }
+    return ParamTypeAnnotation.Enum(variants)
+  }
+
+  emitDiag(
+    diagnostics,
+    hasFile,
+    file,
+    DiagCode.E3005,
+    span,
+    "unknown `@param` type `$typeText`",
+    true,
+    "supported types: `String`, `I64`, `U64`, `Decimal`, `DateTime`, `Enum(a, b, ...)`",
+  )
+  null
+}
+
+internal fun parseAnnotations(
+  source: &SourceText,
+  hasFile: Bool,
+  file: &String,
+  diagnostics: &mut Diagnostics,
+  commentLines: &Buf<SliceStr>,
+): MessageAnnotations {
+  var parameters = Buf<ParamAnnEntry>()
+  var seenParameters = Set<String>()
+  var pluralKinds = Buf<PluralAnnEntry>()
+  var seenPlurals = Set<String>()
+  var hasDefaultPlural = false
+  var defaultPluralKind = PluralKind.Cardinal
+  var defaultPluralSpan = zeroSpan()
+
+  for (i in 0u64 until commentLines.len) {
+    val lineText = commentLines[i].text.share()
+    val trimmed = trimStr(lineText)
+    val parameterRest = stripDirectivePrefix(trimmed, "@param")
+    when (parameterRest) {
+      is Some -> {
+        val span = sliceSpan(source, commentLines[i])
+        val rest = parameterRest.value.share()
+        val split = splitOnceByte(rest, 58u8)
+        when (split) {
+          None -> {
+            emitDiag(
+              diagnostics,
+              hasFile,
+              file,
+              DiagCode.E3005,
+              span,
+              "invalid `@param` directive `$rest`: expected `@param <name>: <Type>`",
+              true,
+              "example: `# @param count: I64` or `# @param role: Enum(admin, guest)`",
+            )
+          }
+          is Some -> {
+            val name = trimStr(split.value.left)
+            if (!isValidFluentIdent(name)) {
+              val nameBytes = name.utf8
+              val help = if (nameBytes.len > 0u64 && nameBytes[0u64] == 36u8) {
+                "omit the leading `\$` in `@param` declarations, e.g. `# @param count: I64`"
+              } else {
+                "parameter name must be a valid Fluent identifier matching `[a-zA-Z][a-zA-Z0-9_-]*`"
+              }
+              emitDiag(
+                diagnostics,
+                hasFile,
+                file,
+                DiagCode.E3005,
+                span,
+                "invalid parameter name `$name` in `@param` directive",
+                true,
+                help,
+              )
+            } else {
+              val typeText = trimStr(split.value.right)
+              val typeOption = parseParamType(diagnostics, hasFile, file, typeText, span)
+              when (typeOption) {
+                is Some -> {
+                  if (seenParameters.contains(name)) {
+                    emitDiag(
+                      diagnostics,
+                      hasFile,
+                      file,
+                      DiagCode.E3005,
+                      span,
+                      "duplicate `@param` directive for parameter `$name`",
+                      false,
+                      "",
+                    )
+                  } else {
+                    val _ = seenParameters.add(name.share())
+                    parameters.push(ParamAnnEntry(name, cloneParamTypeAnn(typeOption.value), span))
+                  }
+                }
+                None -> {}
+              }
+            }
+          }
+        }
+      }
+      None -> {
+        val pluralRest = stripDirectivePrefix(trimmed, "@plural")
+        when (pluralRest) {
+          is Some -> {
+            val span = sliceSpan(source, commentLines[i])
+            val rest = trimStr(pluralRest.value)
+            if (rest.len == 0u64) {
+              emitDiag(
+                diagnostics,
+                hasFile,
+                file,
+                DiagCode.E3005,
+                span,
+                "invalid `@plural` directive: expected `cardinal`, `ordinal`, or `<var>: cardinal|ordinal`",
+                true,
+                "example: `# @plural ordinal` or `# @plural rank: ordinal`",
+              )
+            } else {
+              val split = splitOnceByte(rest, 58u8)
+              when (split) {
+                is Some -> {
+                  val variableName = trimStr(split.value.left)
+                  if (!isValidFluentIdent(variableName)) {
+                    val variableBytes = variableName.utf8
+                    val help = if (variableBytes.len > 0u64 && variableBytes[0u64] == 36u8) {
+                      "omit the leading `\$`, e.g. `# @plural rank: ordinal`"
+                    } else {
+                      "variable name must match `[a-zA-Z][a-zA-Z0-9_-]*`"
+                    }
+                    emitDiag(
+                      diagnostics,
+                      hasFile,
+                      file,
+                      DiagCode.E3005,
+                      span,
+                      "invalid variable name `$variableName` in `@plural` directive",
+                      true,
+                      help,
+                    )
+                  } else {
+                    val kindText = trimStr(split.value.right)
+                    val kindOption = parsePluralKindStr(kindText)
+                    when (kindOption) {
+                      None -> {
+                        emitDiag(
+                          diagnostics,
+                          hasFile,
+                          file,
+                          DiagCode.E3005,
+                          span,
+                          "invalid plural kind `$kindText` in `@plural` directive (expected `cardinal` or `ordinal`)",
+                          false,
+                          "",
+                        )
+                      }
+                      is Some -> {
+                        if (seenPlurals.contains(variableName)) {
+                          emitDiag(
+                            diagnostics,
+                            hasFile,
+                            file,
+                            DiagCode.E3005,
+                            span,
+                            "duplicate `@plural` directive for variable `$variableName`",
+                            false,
+                            "",
+                          )
+                        } else {
+                          val _ = seenPlurals.add(variableName.share())
+                          pluralKinds.push(PluralAnnEntry(variableName, kindOption.value, span))
+                        }
+                      }
+                    }
+                  }
+                }
+                None -> {
+                  val kindOption = parsePluralKindStr(rest)
+                  when (kindOption) {
+                    None -> {
+                      emitDiag(
+                        diagnostics,
+                        hasFile,
+                        file,
+                        DiagCode.E3005,
+                        span,
+                        "invalid `@plural` directive `$rest`: expected `cardinal`, `ordinal`, or `<var>: cardinal|ordinal`",
+                        true,
+                        "example: `# @plural ordinal` or `# @plural count: ordinal`",
+                      )
+                    }
+                    is Some -> {
+                      if (hasDefaultPlural) {
+                        emitDiag(
+                          diagnostics,
+                          hasFile,
+                          file,
+                          DiagCode.E3005,
+                          span,
+                          "duplicate unscoped `@plural` directive on the same message",
+                          false,
+                          "",
+                        )
+                      } else {
+                        hasDefaultPlural = true
+                        defaultPluralKind = kindOption.value
+                        defaultPluralSpan = span
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+          None -> {}
+        }
+      }
+    }
+  }
+
+  MessageAnnotations(
+    parameters,
+    pluralKinds,
+    hasDefaultPlural,
+    defaultPluralKind,
+    defaultPluralSpan,
+  )
+}

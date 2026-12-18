@@ -1,0 +1,710 @@
+package i18n.compiler
+
+import i18n.*
+import std.strings.*
+
+// BCP-47 LocaleGraph validation & fallback chain construction.
+// Directly reuses `i18n.parseLocale`, `i18n.Locale`, `i18n.TextDirection` from `runtime/`.
+// Uses `Map<String, U64>` indices into flat `Buf`s (Clever `Map` supports scalar values natively).
+
+private fun asciiLowerByte(byte: U8): U8 =
+  if (byte >= 65u8 && byte <= 90u8) { byte +% 32u8 } else { byte }
+
+private fun sliceLowerRange(bytes: &Bytes, start: U64, end: U64): String {
+  var output = Bytes.withCapacity(end - start)
+  for (i in start until end) {
+    output.push(asciiLowerByte(bytes[i]))
+  }
+  String(output)
+}
+
+private fun formatLocaleError(raw: &String, error: &LocaleError): String = when (error) {
+  LocaleError.Empty -> "locale tag cannot be empty"
+  is LocaleError.InvalidChar -> "invalid non-alphanumeric ASCII character at byte offset ${error.offset}"
+  LocaleError.InvalidLanguage -> "invalid primary language subtag (expected 2 to 3 ASCII letters)"
+  LocaleError.TooManyVariants -> "too many variant subtags (maximum 4 allowed)"
+  is LocaleError.InvalidSubtag -> {
+    val bytes = raw.utf8
+    val offset = error.offset
+    if (offset >= bytes.len || bytes[offset] == 45u8 || bytes[offset] == 95u8) {
+      "empty subtag at byte offset $offset"
+    } else {
+      var end = offset
+      while (end < bytes.len && bytes[end] != 45u8 && bytes[end] != 95u8) decreases (bytes.len - end) {
+        end = end + 1u64
+      }
+      var segmentBytes = Bytes.withCapacity(end - offset)
+      for (i in offset until end) {
+        segmentBytes.push(bytes[i])
+      }
+      val segment = String(segmentBytes)
+      val segmentLower = sliceLowerRange(bytes, offset, end)
+      // Detect duplicate variant subtag if the exact lowercase subtag appeared earlier in `raw`.
+      var duplicateFound = false
+      var scanStart = 0u64
+      for (i in 0u64 until offset) {
+        if (bytes[i] == 45u8 || bytes[i] == 95u8) {
+          if (i > scanStart && sliceLowerRange(bytes, scanStart, i) == segmentLower) {
+            duplicateFound = true
+          }
+          scanStart = i + 1u64
+        }
+      }
+      if (duplicateFound) {
+        "duplicate variant subtag `$segmentLower`"
+      } else {
+        "invalid or out-of-order subtag `$segment` at byte offset $offset"
+      }
+    }
+  }
+}
+
+fun parseLocaleWithMsg(raw: &String): Result<Locale, String> {
+  val parsed = parseLocale(raw)
+  when (parsed) {
+    is Ok -> Ok(cloneLocale(parsed.value))
+    is Err -> Err(formatLocaleError(raw, parsed.error))
+  }
+}
+
+data CustomFallbackEntry(val source: String, val targets: Buf<String>)
+
+// Index-based LocaleGraph: every configured locale has an index `0 .. locales.len - 1`.
+data LocaleGraph(
+  val defaultIndex: U64,
+  val locales: Buf<Locale>,
+  val canonicalTags: Buf<String>,
+  val tagToIndex: StrU64Index,
+  val fallbackChains: Buf<Buf<U64>>, // indexed by locale index; each chain starts with self, ends with defaultIndex
+)
+
+internal fun cloneLocaleGraph(graph: &LocaleGraph): LocaleGraph = LocaleGraph(
+  graph.defaultIndex,
+  graph.locales.share(),
+  graph.canonicalTags.share(),
+  strIndexShare(graph.tagToIndex),
+  graph.fallbackChains.share(),
+)
+
+internal fun cloneLocale(locale: &Locale): Locale =
+  Locale(
+    locale.language.share(),
+    locale.script.share(),
+    locale.region.share(),
+    locale.variant.share()
+  )
+
+private fun dfsCycleIdx(
+  node: U64,
+  edges: &Buf<Buf<U64>>,
+  canonicalTags: &Buf<String>,
+  state: &mut Buf<U8>,
+  stack: &mut Buf<U64>,
+  fuel: U64,
+): Buf<String>? decreases (fuel) {
+  if (fuel == 0u64) { return null }
+  state[node] = 1u8
+  stack.push(node)
+
+  val neighbors = edges[node].share()
+  for (i in 0u64 until neighbors.len) {
+    val next = neighbors[i]
+    val nodeState = state[next]
+    if (nodeState == 1u8) {
+      var startIndex = 0u64
+      var found = false
+      for (j in 0u64 until stack.len) {
+        if (!found && stack[j] == next) {
+          startIndex = j
+          found = true
+        }
+      }
+      var cycle = Buf<String>()
+      for (j in startIndex until stack.len) {
+        cycle.push(canonicalTags[stack[j]].share())
+      }
+      cycle.push(canonicalTags[next].share())
+      return cycle
+    } else if (nodeState == 0u8) {
+      val nestedCycle = dfsCycleIdx(next, edges, canonicalTags, state, stack, fuel - 1u64)
+      when (nestedCycle) {
+        is Some -> return Some(nestedCycle.value.share())
+        None -> {}
+      }
+    }
+  }
+
+  val _ = stack.pop()
+  state[node] = 2u8
+  null
+}
+
+private fun findCycleIdx(
+  edges: &Buf<Buf<U64>>,
+  canonicalTags: &Buf<String>,
+  sortedIndices: &Buf<U64>,
+): Buf<String>? {
+  val nodeCount = edges.len
+  var state = Buf<U8>()
+  for (i in 0u64 until nodeCount) {
+    state.push(0u8)
+  }
+  val maximumFuel = nodeCount + 2u64
+  var stack = Buf<U64>()
+  for (i in 0u64 until sortedIndices.len) {
+    val node = sortedIndices[i]
+    if (state[node] == 0u8) {
+      val cycle = dfsCycleIdx(node, edges, canonicalTags, state, stack, maximumFuel)
+      when (cycle) {
+        is Some -> return Some(cycle.value.share())
+        None -> {}
+      }
+    }
+  }
+  null
+}
+
+private fun containsU64(items: &Buf<U64>, target: U64): Bool {
+  for (i in 0u64 until items.len) {
+    if (items[i] == target) { return true }
+  }
+  false
+}
+
+private fun collectFallbacksIdx(
+  current: U64,
+  defaultIndex: U64,
+  locales: &Buf<Locale>,
+  tagToIndex: &StrU64Index,
+  customTargets: &Buf<Buf<U64>>,
+  seen: &mut Buf<Bool>,
+  chain: &mut Buf<U64>,
+  fuel: U64,
+) decreases (fuel) {
+  if (fuel == 0u64) { return }
+  val custom = customTargets[current].share()
+  for (i in 0u64 until custom.len) {
+    val targetIndex = custom[i]
+    if (targetIndex != defaultIndex && !seen[targetIndex]) {
+      seen[targetIndex] = true
+      chain.push(targetIndex)
+      collectFallbacksIdx(
+        targetIndex,
+        defaultIndex,
+        locales,
+        tagToIndex,
+        customTargets,
+        seen,
+        chain,
+        fuel - 1u64
+      )
+    }
+  }
+
+  var currentParent = locales[current].parent()
+  var steps = 0u64
+  while (currentParent != null && steps < 8u64) decreases (8u64 - steps) {
+    steps = steps + 1u64
+    val parentOption = currentParent
+    when (parentOption) {
+      is Some -> {
+        val parentLocale = cloneLocale(parentOption.value)
+        val parentTag = parentLocale.toTag()
+        val parentIndexOption = strIndexGet(tagToIndex, parentTag)
+        when (parentIndexOption) {
+          is Some -> {
+            val parentIndex = parentIndexOption.value
+            if (parentIndex != defaultIndex && !seen[parentIndex]) {
+              seen[parentIndex] = true
+              chain.push(parentIndex)
+              collectFallbacksIdx(
+                parentIndex,
+                defaultIndex,
+                locales,
+                tagToIndex,
+                customTargets,
+                seen,
+                chain,
+                fuel - 1u64,
+              )
+            }
+          }
+          None -> {}
+        }
+        currentParent = parentLocale.parent()
+      }
+      None -> { currentParent = null }
+    }
+  }
+}
+
+// Configured locales in declaration order, with a canonical-tag index.
+private data LocaleTable(
+  val locales: Buf<Locale>,
+  val canonicalTags: Buf<String>,
+  val tagToIndex: StrU64Index,
+)
+
+private fun configError(
+  code: DiagCode,
+  message: String,
+  hasConfigurationFile: Bool,
+  configurationFile: &String,
+): Diagnostic =
+  diagError(code, message).withOptFile(hasConfigurationFile, configurationFile.share())
+
+// Returns the canonical `default_locale` tag, or `null` after reporting an invalid one.
+private fun parseDefaultLocale(
+  raw: &String,
+  hasConfigurationFile: Bool,
+  configurationFile: &String,
+  diagnostics: &mut Diagnostics,
+): String? {
+  val result = parseLocaleWithMsg(raw)
+  when (result) {
+    is Ok -> Some(result.value.toTag())
+    is Err -> {
+      diagnostics.push(
+        configError(
+          DiagCode.E1002,
+          "invalid `default_locale` `$raw`: ${result.error}",
+          hasConfigurationFile,
+          configurationFile,
+        ),
+      )
+      null
+    }
+  }
+}
+
+private fun parseConfiguredLocales(
+  localesRaw: &Buf<String>,
+  hasConfigurationFile: Bool,
+  configurationFile: &String,
+  diagnostics: &mut Diagnostics,
+): LocaleTable {
+  var locales = Buf<Locale>()
+  var canonicalTags = Buf<String>()
+  var tagToIndex = strIndexNew()
+
+  for (i in 0u64 until localesRaw.len) {
+    val raw = localesRaw[i].share()
+    val result = parseLocaleWithMsg(raw)
+    when (result) {
+      is Ok -> {
+        val tag = cloneLocale(result.value)
+        val canonical = tag.toTag()
+        if (strIndexContains(tagToIndex, canonical)) {
+          diagnostics.push(
+            configError(
+              DiagCode.E1002,
+              "duplicate canonical locale `$canonical` (from `$raw`) in `i18n.locales`",
+              hasConfigurationFile,
+              configurationFile,
+            ),
+          )
+        } else {
+          strIndexInsert(tagToIndex, canonical.share(), locales.len)
+          canonicalTags.push(canonical)
+          locales.push(tag)
+        }
+      }
+      is Err -> {
+        diagnostics.push(
+          configError(
+            DiagCode.E1002,
+            "invalid BCP-47 locale `$raw` in `i18n.locales`: ${result.error}",
+            hasConfigurationFile,
+            configurationFile,
+          ),
+        )
+      }
+    }
+  }
+  LocaleTable(locales, canonicalTags, tagToIndex)
+}
+
+private fun findDefaultIdx(
+  defaultCanonical: &String?,
+  table: &LocaleTable,
+  hasConfigurationFile: Bool,
+  configurationFile: &String,
+  diagnostics: &mut Diagnostics,
+): U64? {
+  when (defaultCanonical) {
+    is Some -> {
+      val tag = defaultCanonical.value.share()
+      val indexOption = strIndexGet(table.tagToIndex, tag)
+      if (indexOption == null) {
+        diagnostics.push(
+          configError(
+            DiagCode.E1003,
+            "`default_locale` `$tag` must be included in `i18n.locales`",
+            hasConfigurationFile,
+            configurationFile,
+          ).withHelp("add \"$tag\" to `i18n.locales`"),
+        )
+      }
+      indexOption
+    }
+    None -> null
+  }
+}
+
+// Resolves one `[fallbacks]` target list to distinct locale indices, dropping invalid targets.
+private fun parseFallbackTargets(
+  sourceIndex: U64,
+  sourceCanonical: &String,
+  targetsRaw: &Buf<String>,
+  table: &LocaleTable,
+  hasConfigurationFile: Bool,
+  configurationFile: &String,
+  diagnostics: &mut Diagnostics,
+): Buf<U64> {
+  var targets = Buf<U64>()
+  for (j in 0u64 until targetsRaw.len) {
+    val targetRaw = targetsRaw[j].share()
+    val targetResult = parseLocaleWithMsg(targetRaw)
+    when (targetResult) {
+      is Err -> {
+        diagnostics.push(
+          configError(
+            DiagCode.E1002,
+            "invalid BCP-47 fallback target `$targetRaw` for `$sourceCanonical`: ${targetResult.error}",
+            hasConfigurationFile,
+            configurationFile,
+          ),
+        )
+      }
+      is Ok -> {
+        val targetCanonical = targetResult.value.toTag()
+        val targetIndexOption = strIndexGet(table.tagToIndex, targetCanonical)
+        when (targetIndexOption) {
+          None -> {
+            diagnostics.push(
+              configError(
+                DiagCode.E1004,
+                "fallback target `$targetCanonical` for `$sourceCanonical` is not listed in `i18n.locales`",
+                hasConfigurationFile,
+                configurationFile,
+              ),
+            )
+          }
+          is Some -> {
+            val targetIndex = targetIndexOption.value
+            if (targetIndex == sourceIndex) {
+              diagnostics.push(
+                configError(
+                  DiagCode.E1004,
+                  "cycle detected in fallback graph: `$sourceCanonical -> $sourceCanonical`",
+                  hasConfigurationFile,
+                  configurationFile,
+                ),
+              )
+            } else if (!containsU64(targets, targetIndex)) {
+              targets.push(targetIndex)
+            }
+          }
+        }
+      }
+    }
+  }
+  targets
+}
+
+// `default_locale` ends every chain: it cannot have targets of its own, nor precede other targets.
+private fun checkDefaultInFallbackRule(
+  defaultCanonical: &String,
+  sourceCanonical: &String,
+  targets: &Buf<U64>,
+  canonicalTags: &Buf<String>,
+  hasConfigurationFile: Bool,
+  configurationFile: &String,
+  diagnostics: &mut Diagnostics,
+) {
+  if (defaultCanonical == sourceCanonical && targets.len > 0u64) {
+    val first = canonicalTags[targets[0u64]].share()
+    diagnostics.push(
+      configError(
+        DiagCode.E1004,
+        "default locale `$sourceCanonical` cannot specify custom fallback targets (would cycle via `$sourceCanonical -> $first -> ... -> $sourceCanonical`)",
+        hasConfigurationFile,
+        configurationFile,
+      ),
+    )
+    return
+  }
+  for (k in 1u64 until targets.len) {
+    if (canonicalTags[targets[k - 1u64]] == defaultCanonical) {
+      val next = canonicalTags[targets[k]].share()
+      diagnostics.push(
+        configError(
+          DiagCode.E1004,
+          "default locale `$defaultCanonical` cannot appear before `$next` in `[fallbacks]` for `$sourceCanonical`: `default_locale` must either be omitted or placed last in a fallback list",
+          hasConfigurationFile,
+          configurationFile,
+        ).withHelp(
+          "move `$defaultCanonical` to the end of the fallback list for `$sourceCanonical` or omit it (it is always appended automatically)",
+        ),
+      )
+    }
+  }
+}
+
+// Returns the custom fallback targets of every configured locale, indexed by locale index.
+private fun resolveCustomFallbacks(
+  rules: &Buf<CustomFallbackEntry>,
+  defaultCanonical: &String?,
+  table: &LocaleTable,
+  hasConfigurationFile: Bool,
+  configurationFile: &String,
+  diagnostics: &mut Diagnostics,
+): Buf<Buf<U64>> {
+  var customTargets = Buf<Buf<U64>>()
+  var hasCustomRule = Buf<Bool>()
+  for (i in 0u64 until table.locales.len) {
+    customTargets.push(Buf<U64>())
+    hasCustomRule.push(false)
+  }
+
+  for (i in 0u64 until rules.len) {
+    val sourceRaw = rules[i].source.share()
+    val sourceResult = parseLocaleWithMsg(sourceRaw)
+    when (sourceResult) {
+      is Err -> {
+        diagnostics.push(
+          configError(
+            DiagCode.E1002,
+            "invalid BCP-47 locale `$sourceRaw` in `[fallbacks]`: ${sourceResult.error}",
+            hasConfigurationFile,
+            configurationFile,
+          ),
+        )
+      }
+      is Ok -> {
+        val sourceCanonical = sourceResult.value.toTag()
+        val sourceIndexOption = strIndexGet(table.tagToIndex, sourceCanonical)
+        when (sourceIndexOption) {
+          None -> {
+            diagnostics.push(
+              configError(
+                DiagCode.E1004,
+                "fallback source locale `$sourceCanonical` is not listed in `i18n.locales`",
+                hasConfigurationFile,
+                configurationFile,
+              ),
+            )
+          }
+          is Some -> {
+            val sourceIndex = sourceIndexOption.value
+            if (hasCustomRule[sourceIndex]) {
+              diagnostics.push(
+                configError(
+                  DiagCode.E1004,
+                  "duplicate `[fallbacks]` rule for canonical locale `$sourceCanonical`",
+                  hasConfigurationFile,
+                  configurationFile,
+                ),
+              )
+            } else {
+              hasCustomRule[sourceIndex] = true
+              val targets = parseFallbackTargets(
+                sourceIndex,
+                sourceCanonical,
+                rules[i].targets,
+                table,
+                hasConfigurationFile,
+                configurationFile,
+                diagnostics,
+              )
+              when (defaultCanonical) {
+                is Some -> checkDefaultInFallbackRule(
+                  defaultCanonical.value,
+                  sourceCanonical,
+                  targets,
+                  table.canonicalTags,
+                  hasConfigurationFile,
+                  configurationFile,
+                  diagnostics,
+                )
+                None -> {}
+              }
+              customTargets[sourceIndex] = targets
+            }
+          }
+        }
+      }
+    }
+  }
+  customTargets
+}
+
+// Distinct non-default locales directly reachable from `localeIndex`: custom targets, then configured
+// BCP-47 parents.
+private fun fallbackNeighbors(
+  localeIndex: U64,
+  defaultIndex: U64,
+  table: &LocaleTable,
+  customTargets: &Buf<Buf<U64>>,
+): Buf<U64> {
+  var neighbors = Buf<U64>()
+  val custom = customTargets[localeIndex].share()
+  for (k in 0u64 until custom.len) {
+    val target = custom[k]
+    if (target != defaultIndex && !containsU64(neighbors, target)) {
+      neighbors.push(target)
+    }
+  }
+  var currentParent = table.locales[localeIndex].parent()
+  var steps = 0u64
+  while (currentParent != null && steps < 8u64) decreases (8u64 - steps) {
+    steps = steps + 1u64
+    val parentOption = currentParent
+    when (parentOption) {
+      is Some -> {
+        val parentLocale = cloneLocale(parentOption.value)
+        val parentTag = parentLocale.toTag()
+        val parentIndexOption = strIndexGet(table.tagToIndex, parentTag)
+        when (parentIndexOption) {
+          is Some -> {
+            val parentIndex = parentIndexOption.value
+            if (parentIndex != defaultIndex && !containsU64(neighbors, parentIndex)) {
+              neighbors.push(parentIndex)
+            }
+          }
+          None -> {}
+        }
+        currentParent = parentLocale.parent()
+      }
+      None -> { currentParent = null }
+    }
+  }
+  neighbors
+}
+
+private fun findFallbackCycle(
+  defaultIndex: U64,
+  table: &LocaleTable,
+  customTargets: &Buf<Buf<U64>>,
+): Buf<String>? {
+  // Deterministic sorted order by canonical tag (matches BTreeMap iteration order in Rust).
+  val sortedPositions = strIndexSortedPositions(table.tagToIndex)
+  var sortedIndices = Buf<U64>()
+  for (i in 0u64 until sortedPositions.len) {
+    sortedIndices.push(table.tagToIndex.values[sortedPositions[i]])
+  }
+
+  var edges = Buf<Buf<U64>>()
+  for (localeIndex in 0u64 until table.locales.len) {
+    if (localeIndex == defaultIndex) {
+      edges.push(Buf<U64>())
+    } else {
+      edges.push(fallbackNeighbors(localeIndex, defaultIndex, table, customTargets))
+    }
+  }
+  findCycleIdx(edges, table.canonicalTags, sortedIndices)
+}
+
+// Computes the deterministic fallback chain of every configured locale.
+private fun buildFallbackChains(
+  defaultIndex: U64,
+  table: &LocaleTable,
+  customTargets: &Buf<Buf<U64>>,
+): Buf<Buf<U64>> {
+  val localeCount = table.locales.len
+  val maximumFuel = localeCount + 4u64
+  var fallbackChains = Buf<Buf<U64>>()
+  for (localeIndex in 0u64 until localeCount) {
+    var chain = Buf<U64>()
+    var seen = Buf<Bool>()
+    for (k in 0u64 until localeCount) { seen.push(false) }
+    seen[localeIndex] = true
+    chain.push(localeIndex)
+
+    if (localeIndex != defaultIndex) {
+      collectFallbacksIdx(
+        localeIndex,
+        defaultIndex,
+        table.locales,
+        table.tagToIndex,
+        customTargets,
+        seen,
+        chain,
+        maximumFuel,
+      )
+      if (!seen[defaultIndex]) {
+        seen[defaultIndex] = true
+        chain.push(defaultIndex)
+      }
+    }
+    fallbackChains.push(chain)
+  }
+  fallbackChains
+}
+
+fun buildLocaleGraph(
+  defaultLocaleRaw: &String,
+  localesRaw: &Buf<String>,
+  customFallbacksRaw: &Buf<CustomFallbackEntry>,
+  hasConfigurationFile: Bool,
+  configurationFile: &String,
+): Result<LocaleGraph, Diagnostics> {
+  var diagnostics = diagnosticsNew()
+  val defaultCanonical = parseDefaultLocale(
+    defaultLocaleRaw,
+    hasConfigurationFile,
+    configurationFile,
+    diagnostics,
+  )
+  val table =
+    parseConfiguredLocales(localesRaw, hasConfigurationFile, configurationFile, diagnostics)
+  val defaultIndexOption = findDefaultIdx(
+    defaultCanonical,
+    table,
+    hasConfigurationFile,
+    configurationFile,
+    diagnostics,
+  )
+  val customTargets = resolveCustomFallbacks(
+    customFallbacksRaw,
+    defaultCanonical,
+    table,
+    hasConfigurationFile,
+    configurationFile,
+    diagnostics,
+  )
+  if (diagnostics.hasErrors()) { return Err(diagnostics) }
+
+  val defaultIndex = when (defaultIndexOption) {
+    is Some -> defaultIndexOption.value
+    None -> return Err(diagnostics)
+  }
+
+  val cycleOption = findFallbackCycle(defaultIndex, table, customTargets)
+  when (cycleOption) {
+    is Some -> {
+      val cycleText = joinStrings(cycleOption.value, " -> ")
+      diagnostics.push(
+        configError(
+          DiagCode.E1004,
+          "cycle detected in fallback graph: $cycleText",
+          hasConfigurationFile,
+          configurationFile,
+        ),
+      )
+      return Err(diagnostics)
+    }
+    None -> {}
+  }
+
+  val fallbackChains = buildFallbackChains(defaultIndex, table, customTargets)
+  Ok(
+    LocaleGraph(
+      defaultIndex,
+      table.locales.share(),
+      table.canonicalTags.share(),
+      strIndexShare(table.tagToIndex),
+      fallbackChains,
+    ),
+  )
+}

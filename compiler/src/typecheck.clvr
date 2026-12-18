@@ -1,0 +1,713 @@
+package i18n.compiler
+
+import i18n.*
+
+// Per-entry type checking: lowers inlined patterns to the validated IR.
+
+private fun exactPluralNumber(parameterType: ParamType, value: NumberValue): ExactPluralNumber? =
+  when (parameterType) {
+    ParamType.I64 -> when (value) {
+      is NumberValue.Int -> Some(ExactPluralNumber.I64(value.value))
+      is NumberValue.Decimal -> null
+    }
+    ParamType.U64 -> when (value) {
+      is NumberValue.Int ->
+        if (value.value >= 0i64) { Some(ExactPluralNumber.U64(value.value.truncU64())) } else { null }
+      is NumberValue.Decimal -> null
+    }
+    ParamType.Decimal -> when (value) {
+      is NumberValue.Int -> Some(
+        ExactPluralNumber.Decimal(
+          value.value < 0i64,
+          uabs(value.value),
+          0u64,
+          0u8,
+        ),
+      )
+      is NumberValue.Decimal -> {
+        val isNegative =
+          value.negative && (value.integerPart != 0u64 || value.fractionalDigits != 0u64)
+        Some(
+          ExactPluralNumber.Decimal(
+            isNegative,
+            value.integerPart,
+            value.fractionalDigits,
+            value.scale,
+          ),
+        )
+      }
+    }
+    else -> null
+  }
+
+private fun findVariantLookup(
+  lookup: &Buf<VariantLookupEntry>,
+  ftlKey: &String,
+): U64? {
+  for (i in 0u64 until lookup.len) {
+    if (lookup[i].ftlKey == ftlKey) { return Some(i) }
+  }
+  null
+}
+
+private partial fun lowerValidatedSelect(
+  inlinedArena: &InlinedArena,
+  validatedArena: &mut ValidatedArena,
+  registry: &mut HelperRegistry,
+  selectIndex: U64,
+  parameterIndex: U64,
+  definition: &ParamDef,
+  resolution: &ParamResolution,
+  hasFile: Bool,
+  file: &String,
+  parameterIndexByName: &Map<String, U64>,
+  parameterDefinitions: &Buf<ParamDef>,
+  resolutions: &Buf<ParamResolution>,
+  enums: &Buf<EnumDef>,
+  diagnostics: &mut Diagnostics,
+): U64? {
+  val variants = inlinedArena.selects[selectIndex].variants
+  val selectSpan = inlinedArena.selects[selectIndex].span
+  var defaultCount = 0u64
+  for (i in variants.start until variants.end) {
+    if (inlinedArena.variants[i].isDefault) { defaultCount = defaultCount + 1u64 }
+  }
+  if (defaultCount != 1u64) {
+    diagnostics.push(
+      diagError(
+        DiagCode.E3003,
+        "select expression on `\$${definition.name}` must have exactly one default variant (`*`), found $defaultCount",
+      )
+        .withOptFile(hasFile, file.share())
+        .withSpan(selectSpan),
+    )
+    return null
+  }
+
+  when (resolution) {
+    is ParamResolution.Plural -> {
+      var exactBranches = Buf<ValidatedExactBranch>()
+      var categoryBranches = Buf<ValidatedCategoryBranch>()
+      var defaultPatternIndex = 0u64
+
+      for (i in variants.start until variants.end) {
+        val loweredPattern = lowerValidatedPattern(
+          inlinedArena,
+          validatedArena,
+          registry,
+          inlinedArena.variants[i].patternIndex,
+          hasFile,
+          file,
+          parameterIndexByName,
+          parameterDefinitions,
+          resolutions,
+          enums,
+          diagnostics,
+        )
+        val key = cloneRawVariantKey(inlinedArena.variants[i].key)
+        if (inlinedArena.variants[i].isDefault) {
+          when (key) {
+            is RawVariantKey.Number -> {
+              val exactOption = exactPluralNumber(resolution.parameterType, key.value)
+              when (exactOption) {
+                is Some ->
+                  exactBranches.push(ValidatedExactBranch(exactOption.value, loweredPattern))
+                None -> {}
+              }
+            }
+            is RawVariantKey.Identifier -> {}
+          }
+          defaultPatternIndex = loweredPattern
+        } else {
+          when (key) {
+            is RawVariantKey.Number -> {
+              val exactOption = exactPluralNumber(resolution.parameterType, key.value)
+              when (exactOption) {
+                is Some ->
+                  exactBranches.push(ValidatedExactBranch(exactOption.value, loweredPattern))
+                None -> {}
+              }
+            }
+            is RawVariantKey.Identifier -> {
+              val categoryOption = pluralCategoryFromKeyword(key.name)
+              when (categoryOption) {
+                is Some -> categoryBranches.push(
+                  ValidatedCategoryBranch(categoryOption.value, loweredPattern),
+                )
+                None -> {}
+              }
+            }
+          }
+        }
+      }
+
+      val ruleFunction = pluralRuleFn(inlinedArena.selects[selectIndex].language, resolution.kind)
+      val pluralSelect = ValidatedPluralSelect(
+        parameterIndex,
+        definition.name.share(),
+        definition.cleverName.share(),
+        resolution.parameterType,
+        resolution.kind,
+        ruleFunction,
+        inlinedArena.selects[selectIndex].hasNumberOptions,
+        cloneNumberOptions(inlinedArena.selects[selectIndex].numberOptions),
+        exactBranches,
+        categoryBranches,
+        defaultPatternIndex,
+      )
+      Some(validatedArena.addSelect(ValidatedSelect.Plural(pluralSelect)))
+    }
+    is ParamResolution.Enum -> {
+      var branches = Buf<ValidatedEnumBranch>.withCapacity(variants.end - variants.start)
+      var defaultVariantIndex = 0u64
+      var defaultPatternIndex = 0u64
+
+      for (i in variants.start until variants.end) {
+        val loweredPattern = lowerValidatedPattern(
+          inlinedArena,
+          validatedArena,
+          registry,
+          inlinedArena.variants[i].patternIndex,
+          hasFile,
+          file,
+          parameterIndexByName,
+          parameterDefinitions,
+          resolutions,
+          enums,
+          diagnostics,
+        )
+        val key = cloneRawVariantKey(inlinedArena.variants[i].key)
+        when (key) {
+          is RawVariantKey.Identifier -> {
+            val lookupIndexOption = findVariantLookup(resolution.lookup, key.name)
+            when (lookupIndexOption) {
+              is Some -> {
+                val entryIndex = lookupIndexOption.value
+                val variantIndex = resolution.lookup[entryIndex].variantIndex
+                val variantCleverName = resolution.lookup[entryIndex].cleverName.share()
+                if (inlinedArena.variants[i].isDefault) {
+                  defaultVariantIndex = variantIndex
+                  defaultPatternIndex = loweredPattern
+                } else {
+                  branches.push(
+                    ValidatedEnumBranch(
+                      variantIndex,
+                      key.name.share(),
+                      variantCleverName,
+                      loweredPattern,
+                    ),
+                  )
+                }
+              }
+              None -> {}
+            }
+          }
+          is RawVariantKey.Number -> {}
+        }
+      }
+
+      val enumSelect = ValidatedEnumSelect(
+        parameterIndex,
+        definition.name.share(),
+        definition.cleverName.share(),
+        resolution.enumId,
+        branches,
+        defaultVariantIndex,
+        defaultPatternIndex,
+      )
+      Some(validatedArena.addSelect(ValidatedSelect.Enum(enumSelect)))
+    }
+    is ParamResolution.EnumTag -> {
+      var branches = Buf<ValidatedEnumTagBranch>.withCapacity(variants.end - variants.start)
+      var defaultPatternIndex = 0u64
+
+      for (i in variants.start until variants.end) {
+        val loweredPattern = lowerValidatedPattern(
+          inlinedArena,
+          validatedArena,
+          registry,
+          inlinedArena.variants[i].patternIndex,
+          hasFile,
+          file,
+          parameterIndexByName,
+          parameterDefinitions,
+          resolutions,
+          enums,
+          diagnostics,
+        )
+        if (inlinedArena.variants[i].isDefault) {
+          defaultPatternIndex = loweredPattern
+        } else {
+          val key = cloneRawVariantKey(inlinedArena.variants[i].key)
+          when (key) {
+            is RawVariantKey.Identifier -> {
+              var tagOption: U64? = null
+              for (tagIndex in 0u64 until resolution.keys.len) {
+                if (tagOption == null && resolution.keys[tagIndex] == key.name) {
+                  tagOption = Some(tagIndex)
+                }
+              }
+              val tagSnapshot = tagOption
+              when (tagSnapshot) {
+                is Some -> branches.push(
+                  ValidatedEnumTagBranch(checkedEnumTag(tagSnapshot.value), loweredPattern),
+                )
+                None -> {}
+              }
+            }
+            is RawVariantKey.Number -> {}
+          }
+        }
+      }
+
+      val tagSelect = ValidatedEnumTagSelect(
+        parameterIndex,
+        definition.name.share(),
+        definition.cleverName.share(),
+        branches,
+        defaultPatternIndex,
+      )
+      Some(validatedArena.addSelect(ValidatedSelect.EnumTag(tagSelect)))
+    }
+    ParamResolution.String -> {
+      var branches = Buf<ValidatedStringBranch>.withCapacity(variants.end - variants.start)
+      var defaultPatternIndex = 0u64
+
+      for (i in variants.start until variants.end) {
+        val loweredPattern = lowerValidatedPattern(
+          inlinedArena,
+          validatedArena,
+          registry,
+          inlinedArena.variants[i].patternIndex,
+          hasFile,
+          file,
+          parameterIndexByName,
+          parameterDefinitions,
+          resolutions,
+          enums,
+          diagnostics,
+        )
+        val key = cloneRawVariantKey(inlinedArena.variants[i].key)
+        if (inlinedArena.variants[i].isDefault) {
+          defaultPatternIndex = loweredPattern
+        } else {
+          when (key) {
+            is RawVariantKey.Identifier ->
+              branches.push(ValidatedStringBranch(key.name.share(), loweredPattern))
+            is RawVariantKey.Number -> {}
+          }
+        }
+      }
+
+      val stringSelect = ValidatedStringSelect(
+        parameterIndex,
+        definition.name.share(),
+        definition.cleverName.share(),
+        branches,
+        defaultPatternIndex,
+      )
+      Some(validatedArena.addSelect(ValidatedSelect.StringMatch(stringSelect)))
+    }
+    ParamResolution.DateTime -> null
+    ParamResolution.Poisoned -> null
+  }
+}
+
+private fun pushValidatedText(elements: &mut Buf<ValidatedElement>, text: &String) {
+  if (text.len == 0u64) { return }
+  if (elements.len > 0u64) {
+    val lastIndex = elements.len - 1u64
+    val mergedOption = mergeIfTextElem(elements[lastIndex], text)
+    when (mergedOption) {
+      is Some -> {
+        elements[lastIndex] = ValidatedElement.Text(mergedOption.value.share())
+        return
+      }
+      None -> {}
+    }
+  }
+  elements.push(ValidatedElement.Text(text.share()))
+}
+
+private fun mergeIfTextElem(previous: &ValidatedElement, addedText: &String): String? =
+  when (previous) {
+    is ValidatedElement.Text -> Some("${previous.text}$addedText")
+    else -> null
+  }
+
+private partial fun lowerValidatedElement(
+  inlinedArena: &InlinedArena,
+  validatedArena: &mut ValidatedArena,
+  registry: &mut HelperRegistry,
+  element: &InlinedElement,
+  elements: &mut Buf<ValidatedElement>,
+  hasFile: Bool,
+  file: &String,
+  parameterIndexByName: &Map<String, U64>,
+  parameterDefinitions: &Buf<ParamDef>,
+  resolutions: &Buf<ParamResolution>,
+  enums: &Buf<EnumDef>,
+  diagnostics: &mut Diagnostics,
+) {
+  when (element) {
+    is InlinedElement.Text -> {
+      pushValidatedText(elements, sliceStringBytes(inlinedArena.text, element.start, element.end))
+    }
+    is InlinedElement.VarRef -> {
+      val parameterIndex = parameterIndexByName.get(element.name)!!
+      val parameterName = parameterDefinitions[parameterIndex].name.share()
+      val parameterCleverName = parameterDefinitions[parameterIndex].cleverName.share()
+      val parameterType = parameterDefinitions[parameterIndex].parameterType
+      when (parameterType) {
+        ParamType.Decimal -> {
+          val formatIndex = validatedArena.addNumberFormat(
+            ValidatedNumberFormat(
+              ValidatedNumberArg.Param(parameterName),
+              defaultNumberFormatOptions(),
+            ),
+          )
+          elements.push(ValidatedElement.FormatNumber(formatIndex))
+        }
+        ParamType.DateTime -> {
+          val formatIndex = validatedArena.addDateTimeFormat(
+            ValidatedDateTimeFormat(parameterName, defaultDateTimeFormatOptions()),
+          )
+          elements.push(ValidatedElement.FormatDateTime(formatIndex))
+        }
+        else -> {
+          elements.push(
+            ValidatedElement.VarRef(
+              parameterIndex,
+              parameterName,
+              parameterCleverName,
+              parameterType,
+            ),
+          )
+        }
+      }
+    }
+    is InlinedElement.FormatNumber -> {
+      val argument = cloneInlinedNumArg(inlinedArena.numberFormats[element.formatIndex].argument)
+      val validatedArgument = when (argument) {
+        is InlinedNumberArg.VarRef -> ValidatedNumberArg.Param(argument.name.share())
+        is InlinedNumberArg.Literal -> ValidatedNumberArg.Literal(argument.value)
+      }
+      val options = cloneNumberOptions(inlinedArena.numberFormats[element.formatIndex].options)
+      val formatIndex =
+        validatedArena.addNumberFormat(ValidatedNumberFormat(validatedArgument, options))
+      elements.push(ValidatedElement.FormatNumber(formatIndex))
+    }
+    is InlinedElement.FormatDateTime -> {
+      val parameter = inlinedArena.dateTimeFormats[element.formatIndex].parameterName.share()
+      val options = inlinedArena.dateTimeFormats[element.formatIndex].options
+      val formatIndex =
+        validatedArena.addDateTimeFormat(ValidatedDateTimeFormat(parameter, options))
+      elements.push(ValidatedElement.FormatDateTime(formatIndex))
+    }
+    is InlinedElement.Select -> {
+      val selectIndex = element.selectIndex
+      val parameterIndex =
+        parameterIndexByName.get(inlinedArena.selects[selectIndex].selectorName)!!
+      val validatedSelectOption = lowerValidatedSelect(
+        inlinedArena,
+        validatedArena,
+        registry,
+        selectIndex,
+        parameterIndex,
+        parameterDefinitions[parameterIndex],
+        resolutions[parameterIndex],
+        hasFile,
+        file,
+        parameterIndexByName,
+        parameterDefinitions,
+        resolutions,
+        enums,
+        diagnostics,
+      )
+      when (validatedSelectOption) {
+        is Some -> elements.push(ValidatedElement.Select(validatedSelectOption.value))
+        None -> {}
+      }
+    }
+    is InlinedElement.MessageRef -> {
+      val targetKey = inlinedArena.messageReferences[element.referenceIndex].targetKey.share()
+      val targetPatternIndex =
+        inlinedArena.messageReferences[element.referenceIndex].targetPatternIndex
+      val isolate = inlinedArena.messageReferences[element.referenceIndex].isolate
+      val callIndex = makeMessageCall(
+        inlinedArena,
+        validatedArena,
+        registry,
+        targetKey,
+        targetPatternIndex,
+        isolate,
+        parameterIndexByName,
+        resolutions,
+        hasFile,
+        file,
+        enums,
+        diagnostics,
+      )
+      elements.push(ValidatedElement.MessageCall(callIndex))
+    }
+  }
+}
+
+private fun extractSingleText(element: &ValidatedElement): String? = when (element) {
+  is ValidatedElement.Text -> Some(element.text.share())
+  else -> null
+}
+
+internal partial fun lowerValidatedPattern(
+  inlinedArena: &InlinedArena,
+  validatedArena: &mut ValidatedArena,
+  registry: &mut HelperRegistry,
+  patternIndex: U64,
+  hasFile: Bool,
+  file: &String,
+  parameterIndexByName: &Map<String, U64>,
+  parameterDefinitions: &Buf<ParamDef>,
+  resolutions: &Buf<ParamResolution>,
+  enums: &Buf<EnumDef>,
+  diagnostics: &mut Diagnostics,
+): U64 {
+  val sourceElements = inlinedArena.patterns[patternIndex].elements
+  var elements = Buf<ValidatedElement>.withCapacity(sourceElements.end - sourceElements.start)
+  for (i in sourceElements.start until sourceElements.end) {
+    lowerValidatedElement(
+      inlinedArena,
+      validatedArena,
+      registry,
+      inlinedArena.elements[i],
+      elements,
+      hasFile,
+      file,
+      parameterIndexByName,
+      parameterDefinitions,
+      resolutions,
+      enums,
+      diagnostics,
+    )
+  }
+
+  if (elements.len == 0u64) {
+    return validatedArena.addPattern(ValidatedPattern(true, "", Buf<ValidatedElement>()))
+  }
+  if (elements.len == 1u64) {
+    val textOption = extractSingleText(elements[0u64])
+    when (textOption) {
+      is Some -> return validatedArena.addPattern(
+        ValidatedPattern(
+          true,
+          textOption.value.share(),
+          Buf<ValidatedElement>(),
+        ),
+      )
+      None -> {}
+    }
+  }
+  validatedArena.addPattern(ValidatedPattern(false, "", elements))
+}
+
+partial fun inferAndTypecheckEntry(
+  inlinedArena: &InlinedArena,
+  validatedArena: &mut ValidatedArena,
+  registry: &mut HelperRegistry,
+  ftlKey: &String,
+  messageId: &String,
+  hasAttribute: Bool,
+  attributeId: &String,
+  localeInputs: &Buf<EntryLocaleInput>,
+  enums: &mut Buf<EnumDef>,
+  usedTypeNames: &mut Map<String, U64>,
+  usedTypeOwners: &mut Buf<String>,
+  diagnostics: &mut Diagnostics,
+): TypedEntryOutput? {
+  val firstOwnDiagnostic = diagnostics.len()
+  val defaultLocale = localeInputs[0u64].canonicalLocale.share()
+  val defaultHasFile = localeInputs[0u64].hasFile
+  val defaultFile = localeInputs[0u64].file.share()
+
+  // 1. Canonical parameter list in default-locale first-appearance order.
+  var canonicalParameters = Buf<String>()
+  var defaultParameterIndex = Map<String, U64>()
+  var defaultParameterSpans = Buf<SourceSpan>()
+  collectPatternVarsInOrder(
+    inlinedArena,
+    localeInputs[0u64].patternIndex,
+    canonicalParameters,
+    defaultParameterIndex,
+    defaultParameterSpans,
+  )
+
+  // 2. Cross-locale parameter set equality (`E4003`).
+  var validLocaleMask = Buf<Bool>()
+  validLocaleMask.push(true)
+  for (localeIndex in 1u64 until localeInputs.len) {
+    var localeOrder = Buf<String>()
+    var localeIndexByName = Map<String, U64>()
+    var localeSpans = Buf<SourceSpan>()
+    collectPatternVarsInOrder(
+      inlinedArena,
+      localeInputs[localeIndex].patternIndex,
+      localeOrder,
+      localeIndexByName,
+      localeSpans,
+    )
+
+    val localeTag = localeInputs[localeIndex].canonicalLocale.share()
+    val hasFile = localeInputs[localeIndex].hasFile
+    val file = localeInputs[localeIndex].file.share()
+    var localeValid = true
+
+    for (j in 0u64 until canonicalParameters.len) {
+      val expected = canonicalParameters[j].share()
+      if (!localeIndexByName.contains(expected)) {
+        localeValid = false
+        diagnostics.push(
+          diagError(
+            DiagCode.E4003,
+            "missing parameter `\$$expected` in locale `$localeTag` for `$ftlKey` (required by default locale `$defaultLocale`)",
+          )
+            .withOptFile(hasFile, file.share())
+            .withSpan(localeInputs[localeIndex].entrySpan),
+        )
+      }
+    }
+    for (j in 0u64 until localeOrder.len) {
+      val extra = localeOrder[j].share()
+      if (!defaultParameterIndex.contains(extra)) {
+        localeValid = false
+        val spanIndex = localeIndexByName.get(extra)!!
+        diagnostics.push(
+          diagError(
+            DiagCode.E4003,
+            "unexpected parameter `\$$extra` in locale `$localeTag` for `$ftlKey` (not present in default locale `$defaultLocale`)",
+          )
+            .withOptFile(hasFile, file.share())
+            .withSpan(localeSpans[spanIndex]),
+        )
+      }
+    }
+    validLocaleMask.push(localeValid)
+  }
+
+  // 3. Validate parameter CleverLang identifiers (`E5002`, `E5001`).
+  var parameterCleverNames = Buf<String>()
+  var seenParameterCleverIndex = Map<String, U64>()
+  var seenParameterCleverRaw = Buf<String>()
+
+  for (i in 0u64 until canonicalParameters.len) {
+    val parameterName = canonicalParameters[i].share()
+    val cleverName = toCamelCase(parameterName)
+    val span = defaultParameterSpans[defaultParameterIndex.get(parameterName)!!]
+    if (
+      !isValidCleverIdent(cleverName) ||
+        isCleverKeyword(cleverName) ||
+        cleverName == "this" ||
+        isReservedRuntimeHelper(cleverName)
+    ) {
+      diagnostics.push(
+        diagError(
+          DiagCode.E5002,
+          "parameter `\$$parameterName` in `$ftlKey` maps to reserved CleverLang identifier `$cleverName`",
+        )
+          .withOptFile(defaultHasFile, defaultFile.share())
+          .withSpan(span)
+          .withHelp(
+            "rename Fluent variable `\$$parameterName` to avoid reserved CleverLang identifier `$cleverName`",
+          ),
+      )
+    } else {
+      val previousOption = seenParameterCleverIndex.get(cleverName)
+      when (previousOption) {
+        is Some -> {
+          val previous = seenParameterCleverRaw[previousOption.value].share()
+          diagnostics.push(
+            diagError(
+              DiagCode.E5001,
+              "parameter `\$$parameterName` collides with `\$$previous` in `$ftlKey` (both map to CleverLang identifier `$cleverName`)",
+            )
+              .withOptFile(defaultHasFile, defaultFile.share())
+              .withSpan(span),
+          )
+        }
+        None -> {
+          seenParameterCleverIndex.set(cleverName.share(), seenParameterCleverRaw.len)
+          seenParameterCleverRaw.push(parameterName.share())
+        }
+      }
+    }
+    parameterCleverNames.push(cleverName)
+  }
+
+  // 4. Infer & unify parameter types across all defining locales.
+  var resolutions = Buf<ParamResolution>()
+  var parameterDefinitions = Buf<ParamDef>()
+  for (i in 0u64 until canonicalParameters.len) {
+    val parameterName = canonicalParameters[i].share()
+    val resolution = resolveParameter(
+      inlinedArena,
+      ftlKey,
+      messageId,
+      hasAttribute,
+      attributeId,
+      parameterName,
+      localeInputs,
+      enums,
+      usedTypeNames,
+      usedTypeOwners,
+      diagnostics,
+    )
+    val parameterType = when (resolution) {
+      ParamResolution.String -> ParamType.String
+      ParamResolution.DateTime -> ParamType.DateTime
+      is ParamResolution.Plural -> resolution.parameterType
+      is ParamResolution.Enum -> ParamType.Enum(resolution.enumId)
+      is ParamResolution.EnumTag -> ParamType.U64
+      ParamResolution.Poisoned -> ParamType.String
+    }
+    parameterDefinitions.push(
+      ParamDef(parameterName, parameterCleverNames[i].share(), parameterType),
+    )
+    resolutions.push(resolution)
+  }
+
+  if (diagnostics.hasErrorsSince(firstOwnDiagnostic)) { return null }
+
+  // 5. Lower each defining locale's InlinedPattern into ValidatedPattern.
+  var parameterIndexByName = Map<String, U64>()
+  for (i in 0u64 until canonicalParameters.len) {
+    parameterIndexByName.set(canonicalParameters[i].share(), i)
+  }
+
+  var patternsByLocale = Buf<LocaleValidatedPat>()
+  for (localeIndex in 0u64 until localeInputs.len) {
+    if (validLocaleMask[localeIndex]) {
+      val loweredIndex = lowerValidatedPattern(
+        inlinedArena,
+        validatedArena,
+        registry,
+        localeInputs[localeIndex].patternIndex,
+        localeInputs[localeIndex].hasFile,
+        localeInputs[localeIndex].file,
+        parameterIndexByName,
+        parameterDefinitions,
+        resolutions,
+        enums,
+        diagnostics,
+      )
+      patternsByLocale.push(
+        LocaleValidatedPat(
+          localeInputs[localeIndex].canonicalLocale.share(),
+          loweredIndex,
+          localeInputs[localeIndex].patternIndex,
+        ),
+      )
+    }
+  }
+
+  if (diagnostics.hasErrorsSince(firstOwnDiagnostic)) { return null }
+
+  Some(TypedEntryOutput(parameterDefinitions, resolutions, patternsByLocale))
+}

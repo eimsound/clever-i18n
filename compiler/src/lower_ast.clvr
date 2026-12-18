@@ -1,0 +1,551 @@
+package i18n.compiler
+
+// Flat `AstArena` for the raw Fluent AST: wire decoding and node spans. Uses U64 indices
+// with zero recursive types.
+
+data SliceStr(val text: String, val start: U64, val end: U64)
+
+@derive(Eq, Show)
+enum FluentWireErrorKind: U8 {
+  Other = 0,
+  DuplicatedNamedArgument = 1,
+  ExpectedLiteral = 2,
+  PositionalArgumentFollowsNamed = 3,
+}
+
+data FluentWireError(
+  val kind: FluentWireErrorKind,
+  val duplicateName: String,
+  val display: String,
+  val positionStart: U64,
+  val positionEnd: U64,
+)
+
+data AstNamedArg(val name: SliceStr, val valueIndex: U64)
+
+data AstCallArgs(val positional: Buf<U64>, val named: Buf<AstNamedArg>)
+
+enum AstInlineExpr {
+  StringLiteral(val rawStart: U64, val rawEnd: U64, val unescaped: String),
+  NumberLiteral(val slice: SliceStr),
+  VariableReference(val id: SliceStr),
+  TermReference(
+    val id: SliceStr,
+    val hasAttribute: Bool,
+    val attribute: SliceStr,
+    val hasArguments: Bool,
+    val argumentsIndex: U64
+  ),
+  MessageReference(val id: SliceStr, val hasAttribute: Bool, val attribute: SliceStr),
+  FunctionReference(val id: SliceStr, val argumentsIndex: U64),
+  Placeable(val expressionIndex: U64),
+}
+
+enum AstVariantKey {
+  Identifier(val id: SliceStr),
+  NumberLiteral(val slice: SliceStr),
+}
+
+data AstVariant(val key: AstVariantKey, val patternIndex: U64, val isDefault: Bool)
+
+enum AstExpr {
+  Inline(val inlineIndex: U64),
+  Select(val selectorIndex: U64, val variants: Buf<AstVariant>),
+}
+
+data AstPatternElement(val isText: Bool, val slice: SliceStr, val expressionIndex: U64)
+
+data AstPattern(val elements: Buf<AstPatternElement>)
+
+data AstAttribute(val id: SliceStr, val patternIndex: U64)
+
+enum AstEntry {
+  Message(
+    val id: SliceStr,
+    val commentLines: Buf<SliceStr>,
+    val hasValue: Bool,
+    val valuePatternIndex: U64,
+    val attributes: Buf<AstAttribute>,
+  ),
+  Term(val id: SliceStr, val valuePatternIndex: U64, val attributes: Buf<AstAttribute>),
+}
+
+data AstArena(
+  val inlines: Buf<AstInlineExpr>,
+  val expressions: Buf<AstExpr>,
+  val patterns: Buf<AstPattern>,
+  val callArguments: Buf<AstCallArgs>,
+  val names: StrU64Index,
+)
+
+fun astArenaNew(): AstArena =
+  AstArena(
+    Buf<AstInlineExpr>(),
+    Buf<AstExpr>(),
+    Buf<AstPattern>(),
+    Buf<AstCallArgs>(),
+    strIndexNew()
+  )
+
+impl AstArena {
+  fun addInline(&mut this, inlineExpression: AstInlineExpr): U64 {
+    val index = this.inlines.len
+    this.inlines.push(inlineExpression)
+    index
+  }
+
+  fun addExpr(&mut this, expression: AstExpr): U64 {
+    val index = this.expressions.len
+    this.expressions.push(expression)
+    index
+  }
+
+  fun addPattern(&mut this, pattern: AstPattern): U64 {
+    val index = this.patterns.len
+    this.patterns.push(pattern)
+    index
+  }
+
+  fun addCallArgs(&mut this, arguments: AstCallArgs): U64 {
+    val index = this.callArguments.len
+    this.callArguments.push(arguments)
+    index
+  }
+}
+
+data AstFile(
+  val hasFile: Bool,
+  val file: String,
+  val source: SourceText,
+  val errors: Buf<FluentWireError>,
+  val entries: Buf<AstEntry>,
+)
+
+private fun emptySlice(): SliceStr = SliceStr("", 0u64, 0u64)
+
+// Slices are encoded as byte ranges of the file's `source`.
+private fun readSliceStr(reader: &mut WireReader, buffer: &Bytes, source: &String): SliceStr {
+  val start = reader.readU32(buffer).toU64()
+  val end = reader.readU32(buffer).toU64()
+  if (!reader.isValid || start > end || end > source.utf8.len) {
+    reader.fail()
+    return emptySlice()
+  }
+  SliceStr(sliceStringBytes(source.utf8, start, end), start, end)
+}
+
+// Reads an identifier. Equal names, such as variables and variant keys, share one string.
+private fun readName(
+  reader: &mut WireReader,
+  buffer: &Bytes,
+  source: &String,
+  arena: &mut AstArena,
+): SliceStr {
+  val slice = readSliceStr(reader, buffer, source)
+  if (!reader.isValid) { return emptySlice() }
+  val positionOption = strIndexGet(arena.names, slice.text)
+  when (positionOption) {
+    is Some -> SliceStr(arena.names.keys[positionOption.value].share(), slice.start, slice.end)
+    None -> {
+      strIndexInsert(arena.names, slice.text.share(), arena.names.keys.len)
+      slice
+    }
+  }
+}
+
+private partial fun readAstCallArgs(
+  reader: &mut WireReader,
+  buffer: &Bytes,
+  source: &String,
+  arena: &mut AstArena,
+): U64 {
+  val positionalCount = reader.readU32(buffer).toU64()
+  if (!reader.isValid || positionalCount > reader.remaining(buffer)) {
+    reader.fail()
+    return 0u64
+  }
+  var positional = Buf<U64>.withCapacity(positionalCount)
+  var i = 0u64
+  while (i < positionalCount && reader.isValid) decreases (positionalCount - i) {
+    positional.push(readAstInlineExpr(reader, buffer, source, arena))
+    i = i + 1u64
+  }
+  val namedCount = reader.readU32(buffer).toU64()
+  if (!reader.isValid || namedCount > reader.remaining(buffer)) {
+    reader.fail()
+    return 0u64
+  }
+  var named = Buf<AstNamedArg>.withCapacity(namedCount)
+  var j = 0u64
+  while (j < namedCount && reader.isValid) decreases (namedCount - j) {
+    val name = readName(reader, buffer, source, arena)
+    val valueIndex = readAstInlineExpr(reader, buffer, source, arena)
+    named.push(AstNamedArg(name, valueIndex))
+    j = j + 1u64
+  }
+  arena.addCallArgs(AstCallArgs(positional, named))
+}
+
+private partial fun readAstInlineExpr(
+  reader: &mut WireReader,
+  buffer: &Bytes,
+  source: &String,
+  arena: &mut AstArena,
+): U64 {
+  val tag = reader.readU8(buffer)
+  if (!reader.isValid) { return 0u64 }
+  val node = when (tag) {
+    0u8 -> {
+      val rawStart = reader.readU32(buffer).toU64()
+      val rawEnd = reader.readU32(buffer).toU64()
+      if (!reader.isValid || rawStart > rawEnd || rawEnd > source.utf8.len) {
+        reader.fail()
+        return 0u64
+      }
+      val unescaped = reader.readString(buffer)
+      AstInlineExpr.StringLiteral(rawStart, rawEnd, unescaped)
+    }
+    1u8 -> AstInlineExpr.NumberLiteral(readSliceStr(reader, buffer, source))
+    2u8 -> AstInlineExpr.VariableReference(readName(reader, buffer, source, arena))
+    3u8 -> {
+      val id = readName(reader, buffer, source, arena)
+      val hasAttribute = reader.readBool(buffer)
+      val attribute = if (hasAttribute) {
+        readName(reader, buffer, source, arena)
+      } else {
+        emptySlice()
+      }
+      val hasArguments = reader.readBool(buffer)
+      val argumentsIndex = if (hasArguments) {
+        readAstCallArgs(reader, buffer, source, arena)
+      } else {
+        0u64
+      }
+      AstInlineExpr.TermReference(id, hasAttribute, attribute, hasArguments, argumentsIndex)
+    }
+    4u8 -> {
+      val id = readName(reader, buffer, source, arena)
+      val hasAttribute = reader.readBool(buffer)
+      val attribute = if (hasAttribute) {
+        readName(reader, buffer, source, arena)
+      } else {
+        emptySlice()
+      }
+      AstInlineExpr.MessageReference(id, hasAttribute, attribute)
+    }
+    5u8 -> {
+      val id = readName(reader, buffer, source, arena)
+      val argumentsIndex = readAstCallArgs(reader, buffer, source, arena)
+      AstInlineExpr.FunctionReference(id, argumentsIndex)
+    }
+    6u8 -> AstInlineExpr.Placeable(readAstExpr(reader, buffer, source, arena))
+    else -> {
+      reader.fail()
+      return 0u64
+    }
+  }
+  arena.addInline(node)
+}
+
+private partial fun readAstExpr(
+  reader: &mut WireReader,
+  buffer: &Bytes,
+  source: &String,
+  arena: &mut AstArena,
+): U64 {
+  val tag = reader.readU8(buffer)
+  if (!reader.isValid) { return 0u64 }
+  if (tag == 0u8) {
+    val index = readAstInlineExpr(reader, buffer, source, arena)
+    arena.addExpr(AstExpr.Inline(index))
+  } else if (tag == 1u8) {
+    val selectorIndex = readAstInlineExpr(reader, buffer, source, arena)
+    val variantCount = reader.readU32(buffer).toU64()
+    if (!reader.isValid || variantCount > reader.remaining(buffer)) {
+      reader.fail()
+      return 0u64
+    }
+    var variants = Buf<AstVariant>.withCapacity(variantCount)
+    var i = 0u64
+    while (i < variantCount && reader.isValid) decreases (variantCount - i) {
+      val keyTag = reader.readU8(buffer)
+      if (!reader.isValid) { break }
+      val key = if (keyTag == 0u8) {
+        AstVariantKey.Identifier(readName(reader, buffer, source, arena))
+      } else if (keyTag == 1u8) {
+        AstVariantKey.NumberLiteral(readName(reader, buffer, source, arena))
+      } else {
+        reader.fail()
+        break
+      }
+      val patternIndex = readAstPattern(reader, buffer, source, arena)
+      val isDefault = reader.readBool(buffer)
+      variants.push(AstVariant(key, patternIndex, isDefault))
+      i = i + 1u64
+    }
+    arena.addExpr(AstExpr.Select(selectorIndex, variants))
+  } else {
+    reader.fail()
+    0u64
+  }
+}
+
+private partial fun readAstPattern(
+  reader: &mut WireReader,
+  buffer: &Bytes,
+  source: &String,
+  arena: &mut AstArena,
+): U64 {
+  val count = reader.readU32(buffer).toU64()
+  if (!reader.isValid || count > reader.remaining(buffer)) {
+    reader.fail()
+    return 0u64
+  }
+  var elements = Buf<AstPatternElement>.withCapacity(count)
+  var i = 0u64
+  while (i < count && reader.isValid) decreases (count - i) {
+    val tag = reader.readU8(buffer)
+    if (!reader.isValid) { break }
+    if (tag == 0u8) {
+      elements.push(AstPatternElement(true, readSliceStr(reader, buffer, source), 0u64))
+    } else if (tag == 1u8) {
+      val expressionIndex = readAstExpr(reader, buffer, source, arena)
+      elements.push(AstPatternElement(false, emptySlice(), expressionIndex))
+    } else {
+      reader.fail()
+      break
+    }
+    i = i + 1u64
+  }
+  arena.addPattern(AstPattern(elements))
+}
+
+private partial fun readAstAttributes(
+  reader: &mut WireReader,
+  buffer: &Bytes,
+  source: &String,
+  arena: &mut AstArena,
+): Buf<AstAttribute> {
+  val count = reader.readU32(buffer).toU64()
+  if (!reader.isValid || count > reader.remaining(buffer)) {
+    reader.fail()
+    return Buf<AstAttribute>()
+  }
+  var attributes = Buf<AstAttribute>.withCapacity(count)
+  var i = 0u64
+  while (i < count && reader.isValid) decreases (count - i) {
+    val id = readName(reader, buffer, source, arena)
+    val patternIndex = readAstPattern(reader, buffer, source, arena)
+    attributes.push(AstAttribute(id, patternIndex))
+    i = i + 1u64
+  }
+  attributes
+}
+
+partial fun readAstFile(reader: &mut WireReader, buffer: &Bytes, arena: &mut AstArena): AstFile {
+  val hasFile = reader.readBool(buffer)
+  val file = if (hasFile) { reader.readString(buffer) } else { "" }
+  val source = reader.readString(buffer)
+  val errorCount = reader.readU32(buffer).toU64()
+  var errors = Buf<FluentWireError>()
+  if (!reader.isValid || errorCount > reader.remaining(buffer)) {
+    reader.fail()
+    return AstFile(hasFile, file, sourceText(source), errors, Buf<AstEntry>())
+  }
+  var errorIndex = 0u64
+  while (errorIndex < errorCount && reader.isValid) decreases (errorCount - errorIndex) {
+    val rawKind = reader.readU8(buffer)
+    val kindOption = FluentWireErrorKind.fromDiscriminant(rawKind)
+    val kind = when (kindOption) {
+      is Some -> kindOption.value
+      None -> {
+        reader.fail()
+        break
+      }
+    }
+    val duplicateName = reader.readString(buffer)
+    val display = reader.readString(buffer)
+    val positionStart = reader.readU64(buffer)
+    val positionEnd = reader.readU64(buffer)
+    errors.push(FluentWireError(kind, duplicateName, display, positionStart, positionEnd))
+    errorIndex = errorIndex + 1u64
+  }
+  val entryCount = reader.readU32(buffer).toU64()
+  if (!reader.isValid || entryCount > reader.remaining(buffer)) {
+    reader.fail()
+    return AstFile(hasFile, file, sourceText(source), errors, Buf<AstEntry>())
+  }
+  var entries = Buf<AstEntry>.withCapacity(entryCount)
+  var entryIndex = 0u64
+  while (entryIndex < entryCount && reader.isValid) decreases (entryCount - entryIndex) {
+    val tag = reader.readU8(buffer)
+    if (!reader.isValid) { break }
+    if (tag == 0u8) {
+      val id = readSliceStr(reader, buffer, source)
+      val commentCount = reader.readU32(buffer).toU64()
+      if (!reader.isValid || commentCount > reader.remaining(buffer)) {
+        reader.fail()
+        break
+      }
+      var comments = Buf<SliceStr>.withCapacity(commentCount)
+      var commentIndex = 0u64
+      while (commentIndex < commentCount && reader.isValid) decreases (commentCount - commentIndex) {
+        comments.push(readSliceStr(reader, buffer, source))
+        commentIndex = commentIndex + 1u64
+      }
+      val hasValue = reader.readBool(buffer)
+      val valuePatternIndex = if (hasValue) {
+        readAstPattern(reader, buffer, source, arena)
+      } else {
+        0u64
+      }
+      val attributes = readAstAttributes(reader, buffer, source, arena)
+      entries.push(AstEntry.Message(id, comments, hasValue, valuePatternIndex, attributes))
+    } else if (tag == 1u8) {
+      val id = readSliceStr(reader, buffer, source)
+      val valuePatternIndex = readAstPattern(reader, buffer, source, arena)
+      val attributes = readAstAttributes(reader, buffer, source, arena)
+      entries.push(AstEntry.Term(id, valuePatternIndex, attributes))
+    } else {
+      reader.fail()
+      break
+    }
+    entryIndex = entryIndex + 1u64
+  }
+  AstFile(hasFile, file, sourceText(source), errors, entries)
+}
+
+// Position and byte length in the wire buffer of one locale's encoded files (`u32` count, then each
+// `AstFile`), plus whether any file in the group had Fluent syntax errors.
+data LocaleAstGroup(
+  val canonicalTag: String,
+  val hasSyntaxErrors: Bool,
+  val position: U64,
+  val byteLength: U64,
+)
+
+// Indexes the locale groups by tag without decoding them.
+fun readLocaleAstGroups(reader: &mut WireReader, buffer: &Bytes): Buf<LocaleAstGroup> {
+  val count = reader.readU32(buffer).toU64()
+  var groups = Buf<LocaleAstGroup>()
+  if (!reader.isValid || count > reader.remaining(buffer)) {
+    reader.fail()
+    return groups
+  }
+  var i = 0u64
+  while (i < count && reader.isValid) decreases (count - i) {
+    val tag = reader.readString(buffer)
+    val hasSyntaxErrors = reader.readBool(buffer)
+    val byteLength = reader.readU64(buffer)
+    val startPosition = reader.position
+    reader.skip(buffer, byteLength)
+    if (reader.isValid) {
+      groups.push(LocaleAstGroup(tag, hasSyntaxErrors, startPosition, byteLength))
+    }
+    i = i + 1u64
+  }
+  groups
+}
+
+partial fun readLocaleAstFiles(
+  buffer: &Bytes,
+  position: U64,
+  byteLength: U64,
+  arena: &mut AstArena,
+): Buf<AstFile>? {
+  if (position > buffer.len || byteLength > buffer.len - position) { return null }
+  val groupEnd = position + byteLength
+  var reader = WireReader(position, true)
+  val count = reader.readU32(buffer).toU64()
+  if (!reader.isValid || reader.position > groupEnd) { return null }
+  var files = Buf<AstFile>()
+  var i = 0u64
+  while (i < count && reader.isValid && reader.position <= groupEnd) decreases (count - i) {
+    files.push(readAstFile(reader, buffer, arena))
+    i = i + 1u64
+  }
+  if (!reader.isValid || reader.position != groupEnd) { return null }
+  Some(files)
+}
+
+// ---- Span helpers ----
+
+internal fun sliceSpan(source: &SourceText, slice: &SliceStr): SourceSpan =
+  sourceSpanFromOffset(source, slice.start, slice.end)
+
+internal fun sliceSpanWithPrefix(
+  source: &SourceText,
+  slice: &SliceStr,
+  prefixByte: U8,
+): SourceSpan {
+  val bytes = source.text.utf8
+  if (slice.start > 0u64 && slice.start <= bytes.len && bytes[slice.start - 1u64] == prefixByte) {
+    sourceSpanFromOffset(source, slice.start - 1u64, slice.end)
+  } else {
+    sourceSpanFromOffset(source, slice.start, slice.end)
+  }
+}
+
+internal fun stringLiteralSpan(source: &SourceText, rawStart: U64, rawEnd: U64): SourceSpan {
+  val bytes = source.text.utf8
+  val start = if (rawStart > 0u64 && rawStart <= bytes.len && bytes[rawStart - 1u64] == 34u8) {
+    rawStart - 1u64
+  } else {
+    rawStart
+  }
+  val end = if (rawEnd < bytes.len && bytes[rawEnd] == 34u8) { rawEnd + 1u64 } else { rawEnd }
+  sourceSpanFromOffset(source, start, end)
+}
+
+private partial fun astExprSpanRef(
+  source: &SourceText,
+  ast: &AstArena,
+  expression: &AstExpr,
+): SourceSpan =
+  when (expression) {
+    is AstExpr.Inline -> astInlineSpan(source, ast, expression.inlineIndex)
+    is AstExpr.Select -> astInlineSpan(source, ast, expression.selectorIndex)
+  }
+
+private partial fun astExprSpan(
+  source: &SourceText,
+  ast: &AstArena,
+  expressionIndex: U64,
+): SourceSpan =
+  astExprSpanRef(source, ast, ast.expressions[expressionIndex])
+
+private partial fun astInlineSpanRef(
+  source: &SourceText,
+  ast: &AstArena,
+  inlineExpression: &AstInlineExpr,
+): SourceSpan = when (inlineExpression) {
+  is AstInlineExpr.StringLiteral ->
+    stringLiteralSpan(source, inlineExpression.rawStart, inlineExpression.rawEnd)
+  is AstInlineExpr.NumberLiteral -> sliceSpan(source, inlineExpression.slice)
+  is AstInlineExpr.VariableReference -> sliceSpanWithPrefix(source, inlineExpression.id, 36u8)
+  is AstInlineExpr.TermReference -> {
+    val base = sliceSpanWithPrefix(source, inlineExpression.id, 45u8)
+    if (inlineExpression.hasAttribute) {
+      base.merge(sliceSpan(source, inlineExpression.attribute))
+    } else {
+      base
+    }
+  }
+  is AstInlineExpr.MessageReference -> {
+    val base = sliceSpan(source, inlineExpression.id)
+    if (inlineExpression.hasAttribute) {
+      base.merge(sliceSpan(source, inlineExpression.attribute))
+    } else {
+      base
+    }
+  }
+  is AstInlineExpr.FunctionReference -> sliceSpan(source, inlineExpression.id)
+  is AstInlineExpr.Placeable -> astExprSpan(source, ast, inlineExpression.expressionIndex)
+}
+
+internal partial fun astInlineSpan(
+  source: &SourceText,
+  ast: &AstArena,
+  inlineIndex: U64
+): SourceSpan =
+  astInlineSpanRef(source, ast, ast.inlines[inlineIndex])

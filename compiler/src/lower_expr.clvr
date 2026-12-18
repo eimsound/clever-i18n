@@ -1,0 +1,558 @@
+package i18n.compiler
+
+// Lowering of inline, select, and variant expressions.
+
+const MAX_SELECT_DEPTH: U64 = 16u64
+
+private partial fun lowerSelectSelectorRef(
+  source: &SourceText,
+  hasFile: Bool,
+  file: &String,
+  ast: &AstArena,
+  diagnostics: &mut Diagnostics,
+  inlineIndex: U64,
+  inlineExpression: &AstInlineExpr,
+): RawSelectSelector? = when (inlineExpression) {
+  is AstInlineExpr.VariableReference -> {
+    val span = sliceSpanWithPrefix(source, inlineExpression.id, 36u8)
+    Some(RawSelectSelector.VarRef(inlineExpression.id.text.share(), span))
+  }
+  is AstInlineExpr.StringLiteral -> {
+    val span = stringLiteralSpan(source, inlineExpression.rawStart, inlineExpression.rawEnd)
+    Some(RawSelectSelector.StringLiteral(inlineExpression.unescaped.share(), span))
+  }
+  is AstInlineExpr.NumberLiteral -> {
+    val span = sliceSpan(source, inlineExpression.slice)
+    val raw = inlineExpression.slice.text.share()
+    val numberOption = parseNumberLiteral(diagnostics, hasFile, file, raw, span)
+    when (numberOption) {
+      is Some -> Some(RawSelectSelector.NumberLiteral(raw, numberOption.value, span))
+      None -> null
+    }
+  }
+  is AstInlineExpr.TermReference -> {
+    val identifierName = inlineExpression.id.text.share()
+    val baseSpan = sliceSpanWithPrefix(source, inlineExpression.id, 45u8)
+    if (!inlineExpression.hasAttribute) {
+      emitDiag(
+        diagnostics,
+        hasFile,
+        file,
+        DiagCode.E2001,
+        baseSpan,
+        "term reference `-$identifierName` without an attribute cannot be used as a select expression selector",
+        true,
+        "reference a term attribute such as `-brand.gender` in selector position",
+      )
+      return null
+    }
+    val attributeName = inlineExpression.attribute.text.share()
+    var span = baseSpan.merge(sliceSpan(source, inlineExpression.attribute))
+    val argumentsOption = lowerTermCallArgs(
+      source,
+      hasFile,
+      file,
+      ast,
+      diagnostics,
+      identifierName,
+      inlineExpression.hasArguments,
+      inlineExpression.argumentsIndex,
+    )
+    when (argumentsOption) {
+      None -> null
+      is Some -> {
+        val arguments = argumentsOption.value.share()
+        for (i in 0u64 until arguments.len) {
+          span = span.merge(arguments[i].span)
+        }
+        Some(RawSelectSelector.TermAttr(identifierName, attributeName, arguments, span))
+      }
+    }
+  }
+  is AstInlineExpr.FunctionReference -> {
+    val functionName = inlineExpression.id.text.share()
+    if (functionName == "NUMBER") {
+      val partsOption = lowerBuiltinCallParts(
+        source,
+        hasFile,
+        file,
+        ast,
+        diagnostics,
+        BuiltinFunction.Number,
+        inlineExpression.id,
+        inlineExpression.argumentsIndex,
+      )
+      when (partsOption) {
+        is Some -> Some(
+          RawSelectSelector.NumberCall(
+            cloneRawFunctionArg(partsOption.value.argument),
+            partsOption.value.options.share(),
+            partsOption.value.span,
+          ),
+        )
+        None -> null
+      }
+    } else if (functionName == "DATETIME") {
+      val span = sliceSpan(source, inlineExpression.id)
+      emitDiag(
+        diagnostics,
+        hasFile,
+        file,
+        DiagCode.E3008,
+        span,
+        "`DATETIME(...)` cannot be used as a select expression selector",
+        true,
+        "use a variable `\$var`, constant literal, term attribute `-term.attr`, or `NUMBER(...)` as the selector",
+      )
+      null
+    } else {
+      val span = sliceSpan(source, inlineExpression.id)
+      emitDiag(
+        diagnostics,
+        hasFile,
+        file,
+        DiagCode.E2201,
+        span,
+        "unsupported function call `$functionName(...)`",
+        true,
+        "only built-in Fluent formatting functions (`NUMBER`, `DATETIME`) are supported",
+      )
+      null
+    }
+  }
+  is AstInlineExpr.MessageReference -> {
+    val identifierName = inlineExpression.id.text.share()
+    val idSpan = sliceSpan(source, inlineExpression.id)
+    val span = if (inlineExpression.hasAttribute) {
+      idSpan.merge(sliceSpan(source, inlineExpression.attribute))
+    } else {
+      idSpan
+    }
+    val target = if (inlineExpression.hasAttribute) {
+      val attributeName = inlineExpression.attribute.text.share()
+      "$identifierName.$attributeName"
+    } else {
+      identifierName
+    }
+    emitDiag(
+      diagnostics,
+      hasFile,
+      file,
+      DiagCode.E2001,
+      span,
+      "message reference `$target` cannot be used as a select expression selector",
+      true,
+      "use a variable `\$var`, constant literal, or term attribute `-term.attr` as the selector",
+    )
+    null
+  }
+  is AstInlineExpr.Placeable -> {
+    val span = astInlineSpan(source, ast, inlineIndex)
+    emitDiag(
+      diagnostics,
+      hasFile,
+      file,
+      DiagCode.E2001,
+      span,
+      "nested placeable expression cannot be used as a select expression selector",
+      true,
+      "use a variable `\$var`, constant literal, or term attribute `-term.attr` as the selector",
+    )
+    null
+  }
+}
+
+private partial fun lowerSelectSelector(
+  source: &SourceText,
+  hasFile: Bool,
+  file: &String,
+  ast: &AstArena,
+  diagnostics: &mut Diagnostics,
+  inlineIndex: U64,
+): RawSelectSelector? =
+  lowerSelectSelectorRef(
+    source,
+    hasFile,
+    file,
+    ast,
+    diagnostics,
+    inlineIndex,
+    ast.inlines[inlineIndex]
+  )
+
+private partial fun lowerInlineExprRef(
+  source: &SourceText,
+  hasFile: Bool,
+  file: &String,
+  ast: &AstArena,
+  raw: &mut RawArena,
+  diagnostics: &mut Diagnostics,
+  inlineExpression: &AstInlineExpr,
+  fallbackSpan: SourceSpan,
+  selectDepth: U64,
+): U64? = when (inlineExpression) {
+  is AstInlineExpr.StringLiteral -> {
+    val span = stringLiteralSpan(source, inlineExpression.rawStart, inlineExpression.rawEnd)
+    Some(raw.addExpr(RawExpr.StringLiteral(inlineExpression.unescaped.share(), span)))
+  }
+  is AstInlineExpr.NumberLiteral -> {
+    val span = sliceSpan(source, inlineExpression.slice)
+    val rawText = inlineExpression.slice.text.share()
+    val numberOption = parseNumberLiteral(diagnostics, hasFile, file, rawText, span)
+    when (numberOption) {
+      is Some -> Some(raw.addExpr(RawExpr.NumberLiteral(rawText, numberOption.value, span)))
+      None -> null
+    }
+  }
+  is AstInlineExpr.VariableReference -> {
+    val span = sliceSpanWithPrefix(source, inlineExpression.id, 36u8)
+    Some(raw.addExpr(RawExpr.VarRef(inlineExpression.id.text.share(), span)))
+  }
+  is AstInlineExpr.TermReference -> {
+    val identifierName = inlineExpression.id.text.share()
+    var span = sliceSpanWithPrefix(source, inlineExpression.id, 45u8)
+    val hasAttribute = inlineExpression.hasAttribute
+    val attributeName = if (hasAttribute) {
+      span = span.merge(sliceSpan(source, inlineExpression.attribute))
+      inlineExpression.attribute.text.share()
+    } else {
+      ""
+    }
+    val argumentsOption = lowerTermCallArgs(
+      source,
+      hasFile,
+      file,
+      ast,
+      diagnostics,
+      identifierName,
+      inlineExpression.hasArguments,
+      inlineExpression.argumentsIndex,
+    )
+    when (argumentsOption) {
+      None -> null
+      is Some -> {
+        val arguments = argumentsOption.value.share()
+        for (i in 0u64 until arguments.len) {
+          span = span.merge(arguments[i].span)
+        }
+        Some(raw.addExpr(RawExpr.TermRef(
+          identifierName,
+          hasAttribute,
+          attributeName,
+          arguments,
+          span
+        )))
+      }
+    }
+  }
+  is AstInlineExpr.MessageReference -> {
+    val identifierName = inlineExpression.id.text.share()
+    var span = sliceSpan(source, inlineExpression.id)
+    val hasAttribute = inlineExpression.hasAttribute
+    val attributeName = if (hasAttribute) {
+      span = span.merge(sliceSpan(source, inlineExpression.attribute))
+      inlineExpression.attribute.text.share()
+    } else {
+      ""
+    }
+    Some(raw.addExpr(RawExpr.MessageRef(identifierName, hasAttribute, attributeName, span)))
+  }
+  is AstInlineExpr.FunctionReference -> {
+    val functionName = inlineExpression.id.text.share()
+    if (functionName == "NUMBER") {
+      val partsOption = lowerBuiltinCallParts(
+        source,
+        hasFile,
+        file,
+        ast,
+        diagnostics,
+        BuiltinFunction.Number,
+        inlineExpression.id,
+        inlineExpression.argumentsIndex,
+      )
+      when (partsOption) {
+        is Some -> Some(
+          raw.addExpr(
+            RawExpr.FunctionCall(
+              BuiltinFunction.Number,
+              cloneRawFunctionArg(partsOption.value.argument),
+              partsOption.value.options.share(),
+              partsOption.value.span,
+            ),
+          ),
+        )
+        None -> null
+      }
+    } else if (functionName == "DATETIME") {
+      val partsOption = lowerBuiltinCallParts(
+        source,
+        hasFile,
+        file,
+        ast,
+        diagnostics,
+        BuiltinFunction.DateTime,
+        inlineExpression.id,
+        inlineExpression.argumentsIndex,
+      )
+      when (partsOption) {
+        is Some -> Some(
+          raw.addExpr(
+            RawExpr.FunctionCall(
+              BuiltinFunction.DateTime,
+              cloneRawFunctionArg(partsOption.value.argument),
+              partsOption.value.options.share(),
+              partsOption.value.span,
+            ),
+          ),
+        )
+        None -> null
+      }
+    } else {
+      val span = sliceSpan(source, inlineExpression.id)
+      emitDiag(
+        diagnostics,
+        hasFile,
+        file,
+        DiagCode.E2201,
+        span,
+        "unsupported function call `$functionName(...)`",
+        true,
+        "only built-in Fluent formatting functions (`NUMBER`, `DATETIME`) are supported",
+      )
+      null
+    }
+  }
+  is AstInlineExpr.Placeable -> lowerExpr(
+    source,
+    hasFile,
+    file,
+    ast,
+    raw,
+    diagnostics,
+    inlineExpression.expressionIndex,
+    fallbackSpan,
+    selectDepth,
+  )
+}
+
+private partial fun lowerInlineExpr(
+  source: &SourceText,
+  hasFile: Bool,
+  file: &String,
+  ast: &AstArena,
+  raw: &mut RawArena,
+  diagnostics: &mut Diagnostics,
+  inlineIndex: U64,
+  fallbackSpan: SourceSpan,
+  selectDepth: U64,
+): U64? = lowerInlineExprRef(
+  source,
+  hasFile,
+  file,
+  ast,
+  raw,
+  diagnostics,
+  ast.inlines[inlineIndex],
+  fallbackSpan,
+  selectDepth,
+)
+
+private fun lowerVariantKeyRef(
+  source: &SourceText,
+  hasFile: Bool,
+  file: &String,
+  diagnostics: &mut Diagnostics,
+  variantKey: &AstVariantKey,
+): RawVariantKey? = when (variantKey) {
+  is AstVariantKey.Identifier -> Some(RawVariantKey.Identifier(variantKey.id.text.share()))
+  is AstVariantKey.NumberLiteral -> {
+    val keySpan = sliceSpan(source, variantKey.slice)
+    val rawText = variantKey.slice.text.share()
+    val numberOption = parseNumberLiteral(diagnostics, hasFile, file, rawText, keySpan)
+    when (numberOption) {
+      None -> null
+      is Some -> Some(RawVariantKey.Number(rawText, numberOption.value))
+    }
+  }
+}
+
+private fun astVariantKeySpan(source: &SourceText, variantKey: &AstVariantKey): SourceSpan =
+  when (variantKey) {
+    is AstVariantKey.Identifier -> sliceSpan(source, variantKey.id)
+    is AstVariantKey.NumberLiteral -> sliceSpan(source, variantKey.slice)
+  }
+
+private partial fun lowerVariant(
+  source: &SourceText,
+  hasFile: Bool,
+  file: &String,
+  ast: &AstArena,
+  raw: &mut RawArena,
+  diagnostics: &mut Diagnostics,
+  variant: &AstVariant,
+  seenKeys: &mut Map<String, U64>,
+  seenSpans: &mut Buf<SourceSpan>,
+  selectDepth: U64,
+): RawVariant? {
+  val keySpan = astVariantKeySpan(source, variant.key)
+  val keyOption = lowerVariantKeyRef(source, hasFile, file, diagnostics, variant.key)
+  val key = when (keyOption) {
+    None -> return null
+    is Some -> cloneRawVariantKey(keyOption.value)
+  }
+
+  val deduplicationKey = variantDedupKey(key)
+  val previousOption = seenKeys.get(deduplicationKey)
+  when (previousOption) {
+    is Some -> {
+      val previousSpan = seenSpans[previousOption.value]
+      val display = variantKeyDisplay(key)
+      emitDiag(
+        diagnostics,
+        hasFile,
+        file,
+        DiagCode.E3004,
+        keySpan,
+        "duplicate select variant key `$display` (previously defined at line ${previousSpan.line}:${previousSpan.column})",
+        false,
+        "",
+      )
+    }
+    None -> {
+      seenKeys.set(deduplicationKey, seenSpans.len)
+      seenSpans.push(keySpan)
+    }
+  }
+
+  val patternIndex = lowerPattern(
+    source,
+    hasFile,
+    file,
+    ast,
+    raw,
+    diagnostics,
+    variant.patternIndex,
+    keySpan,
+    selectDepth + 1u64,
+  )
+  val variantSpan = keySpan.merge(raw.patterns[patternIndex].span)
+  Some(RawVariant(key, patternIndex, variant.isDefault, variantSpan))
+}
+
+private partial fun lowerExprRef(
+  source: &SourceText,
+  hasFile: Bool,
+  file: &String,
+  ast: &AstArena,
+  raw: &mut RawArena,
+  diagnostics: &mut Diagnostics,
+  expression: &AstExpr,
+  fallbackSpan: SourceSpan,
+  selectDepth: U64,
+): U64? = when (expression) {
+  is AstExpr.Inline -> lowerInlineExpr(
+    source,
+    hasFile,
+    file,
+    ast,
+    raw,
+    diagnostics,
+    expression.inlineIndex,
+    fallbackSpan,
+    selectDepth,
+  )
+  is AstExpr.Select -> {
+    val selectorInlineIndex = expression.selectorIndex
+    val selectorSpan = astInlineSpan(source, ast, selectorInlineIndex)
+    if (selectDepth >= MAX_SELECT_DEPTH) {
+      emitDiag(
+        diagnostics,
+        hasFile,
+        file,
+        DiagCode.E3007,
+        selectorSpan,
+        "select expression nesting depth exceeds maximum supported depth of $MAX_SELECT_DEPTH",
+        true,
+        "flatten or split deeply nested select expressions into separate messages",
+      )
+      return null
+    }
+
+    val loweredSelectorOption =
+      lowerSelectSelector(source, hasFile, file, ast, diagnostics, selectorInlineIndex)
+    val astVariants = expression.variants.share()
+
+    var loweredVariants = Buf<RawVariant>.withCapacity(astVariants.len)
+    var seenKeys = Map<String, U64>()
+    var seenSpans = Buf<SourceSpan>()
+    var defaultCount = 0u64
+
+    for (i in 0u64 until astVariants.len) {
+      if (astVariants[i].isDefault) { defaultCount = defaultCount + 1u64 }
+      val loweredVariantOption = lowerVariant(
+        source,
+        hasFile,
+        file,
+        ast,
+        raw,
+        diagnostics,
+        astVariants[i],
+        seenKeys,
+        seenSpans,
+        selectDepth,
+      )
+      when (loweredVariantOption) {
+        is Some -> loweredVariants.push(cloneRawVariant(loweredVariantOption.value))
+        None -> {}
+      }
+    }
+
+    if (defaultCount != 1u64) {
+      emitDiag(
+        diagnostics,
+        hasFile,
+        file,
+        DiagCode.E3003,
+        selectorSpan,
+        "select expression must have exactly one default variant (`*`), found $defaultCount",
+        false,
+        "",
+      )
+    }
+
+    when (loweredSelectorOption) {
+      None -> null
+      is Some -> {
+        val selector = cloneRawSelectSelector(loweredSelectorOption.value)
+        var selectSpan = selector.span()
+        for (i in 0u64 until loweredVariants.len) {
+          selectSpan = selectSpan.merge(loweredVariants[i].span)
+        }
+        val selectorIndex = raw.addSelector(selector)
+        Some(raw.addExpr(RawExpr.Select(selectorIndex, loweredVariants, selectSpan)))
+      }
+    }
+  }
+}
+
+internal partial fun lowerExpr(
+  source: &SourceText,
+  hasFile: Bool,
+  file: &String,
+  ast: &AstArena,
+  raw: &mut RawArena,
+  diagnostics: &mut Diagnostics,
+  expressionIndex: U64,
+  fallbackSpan: SourceSpan,
+  selectDepth: U64,
+): U64? = lowerExprRef(
+  source,
+  hasFile,
+  file,
+  ast,
+  raw,
+  diagnostics,
+  ast.expressions[expressionIndex],
+  fallbackSpan,
+  selectDepth,
+)

@@ -1,0 +1,11 @@
+package i18n
+
+import std.strings.{StringBuilder, stringBuilder}
+
+public import std.strings.StringBuilder
+
+fun buildString(body: (&mut StringBuilder).() -> Unit): String {
+  var builder = stringBuilder()
+  body(builder)
+  builder.build()
+}
