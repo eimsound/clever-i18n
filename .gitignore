@@ -23,3 +23,9 @@ build/
 *.swp
 *.swo
 *~
+
+# Documentation build artifacts
+/site/
+docs/.venv/
+docs/.cache/
+docs/site/

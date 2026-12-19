@@ -4,6 +4,10 @@
 
 It is completely independent of any UI/GUI framework, OS runtime, or external FFI library, and ships with a lightweight, formally verified CleverLang core runtime (`package i18n`), a CleverLang AOT compiler (`package i18n.compiler`), and a thin Rust CLI/host wrapper around mature Rust parsing crates (`fluent-syntax`, `toml`, `serde`, `clap`).
 
+## Documentation
+
+User documentation is published in English and Simplified Chinese at <https://eimsound.github.io/clever-i18n/> (source in [`docs/index.md`](docs/index.md) and [`docs/zh/index.md`](docs/zh/index.md)). With [`uv`](https://docs.astral.sh/uv/) installed, build the static site locally into `site/` via [`scripts/build-docs.sh`](./scripts/build-docs.sh) (`bash scripts/build-docs.sh`).
+
 ## Architecture Overview
 
 `clever-i18n` separates compile-time translation analysis from runtime execution across three cleanly decoupled layers:
