@@ -71,7 +71,7 @@ flowchart LR
 | `runtime/src/format.clvr` | 20 条 `law` | `DecimalValue` 小数位数钳制、`I64.MIN` 安全性与零值符号规范化、`effectiveMinFrac` 与 `effectiveMaxFrac` 上下界、小数转复数操作数一致性、`DateTimeValue` 字段钳制、`hourTo12` 范围、Sakamoto `gregorianWeekday` 边界与锚点日期 |
 | 合计 | 71 / 71 条用户义务已证明 | 0 `sorry`、0 `admit`、0 `axiom`、0 `FAILED` |
 
-仓库在 `clever-toolchain` 中锁定了 CleverLang `0.3.0`，要求 Rust `>= 1.99.1`（`Cargo.toml` 中的 `rust-version = "1.99.1"`）。运行 `scripts/verify.sh prove` 或未命中缓存的 `clever prove` 还需要 Lean `v4.34.0`。仅运行非证明门禁（`scripts/verify.sh prereqs fmt check clippy test examples`）无需安装 Lean。
+仓库在 `clever-toolchain` 中锁定了 CleverLang `0.4.2`，要求 Rust `>= 1.99.1`（`Cargo.toml` 中的 `rust-version = "1.99.1"`）。运行 `scripts/verify.sh prove` 或未命中缓存的 `clever prove` 还需要 Lean `v4.34.0`。仅运行非证明门禁（`scripts/verify.sh prereqs fmt check clippy test examples`）无需安装 Lean。
 
 ## 文档导航
 

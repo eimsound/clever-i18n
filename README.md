@@ -130,10 +130,10 @@ All four core runtime modules in `runtime/src/` are machine-checked with `clever
 
 ## Toolchain Requirements
 
-- **CleverLang `0.3.0` (inherent `impl` blocks & receiver lambdas)**: Pinned at the repository root via `clever-toolchain` (`0.3.0`). Install a checksum-verified release via `scripts/install-clever.sh`, or use the `clever` shim in `~/.clever/bin` (with `~/.local/bin` kept as a fallback in scripts/tests).
+- **CleverLang `0.4.2` (inherent `impl` blocks & receiver lambdas)**: Pinned at the repository root via `clever-toolchain` (`0.4.2`). Install a checksum-verified release via `scripts/install-clever.sh`, or use the `clever` shim in `~/.clever/bin` (with `~/.local/bin` kept as a fallback in scripts/tests).
 - **Built-in `std`**: Uses CleverLang's built-in modular `std` package directly — no sibling `cleverlang` source checkout is required.
 - **Rust `>= 1.99.1`**: Verified with Rust `1.99.1` (`rust-version = "1.99.1"` in `Cargo.toml`, matching CI) with `cargo` and `clippy` for `crates/clever-i18n-core` and `crates/clever-i18n-cli`.
-- **Lean `v4.34.0` (for `scripts/verify.sh prove` / uncached `clever prove`)**: Clever `0.3.0`'s `toolchain.toml` requires external Lean `v4.34.0` to discharge uncached formal proofs. Install it via `scripts/install-lean.sh` (checksum-verified from `leanprover/lean4` releases), `elan toolchain install leanprover/lean4:v4.34.0`, or by setting `CLEVER_LEAN` to a Lean `v4.34.0` executable. Lean is **not** required when running non-prove steps only (for example, `./scripts/verify.sh prereqs fmt check clippy test examples`).
+- **Lean `v4.34.0` (for `scripts/verify.sh prove` / uncached `clever prove`)**: Clever `0.4.2`'s `toolchain.toml` requires external Lean `v4.34.0` to discharge uncached formal proofs. Install it via `scripts/install-lean.sh` (checksum-verified from `leanprover/lean4` releases), `elan toolchain install leanprover/lean4:v4.34.0`, or by setting `CLEVER_LEAN` to a Lean `v4.34.0` executable. Lean is **not** required when running non-prove steps only (for example, `./scripts/verify.sh prereqs fmt check clippy test examples`).
 - **Testing & Proving Division of Labor**:
   - `clever test-pkg <dir>` compiles and executes the native C-backend `[[test]]` suites declared in `clever.toml` (`runtime`, `compiler`, `examples/basic`, `examples/l2_advanced`, `examples/l3_formatting`).
   - `clever prove runtime` (or `clever prove runtime/src/<mod>.clvr --incremental`) discharges machine-checked `law`s and `requires`/`ensures` contracts across the package or per module.
@@ -141,7 +141,7 @@ All four core runtime modules in `runtime/src/` are machine-checked with `clever
 
 ## Repository Layout
 
-- `clever-toolchain` — Pins CleverLang toolchain version (`0.3.0`, with inherent `impl` blocks and receiver lambdas) for all packages in this repository
+- `clever-toolchain` — Pins CleverLang toolchain version (`0.4.2`, with inherent `impl` blocks and receiver lambdas) for all packages in this repository
 - `runtime/` — CleverLang core runtime package (`package i18n`) with `src/` directory module layout (`runtime/src/{locale,plural,bidi,format}.clvr`) and `runtime/tests/*.clvr`
 - `compiler/` — CleverLang AOT compiler package (`package i18n.compiler`), one file per concern in `compiler/src/`, grouped by stage: `lower*` (Fluent AST → raw IR), `expand*` (compile-time evaluation), `typecheck*` (parameter inference → validated IR), `validate` (project checks), `codegen`; `api.clvr` is the entry point used by `build.rs`
 - `crates/clever-i18n-core/` — Rust AOT compiler library (config, BCP-47 graph, Fluent parser, IR, CLDR plural evaluator, type checker, L2/L3 validator, CleverLang codegen)

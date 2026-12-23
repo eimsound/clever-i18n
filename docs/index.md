@@ -71,7 +71,7 @@ All four core modules in `runtime/src/` pass `clever prove` with 0 `sorry`, 0 `a
 | `runtime/src/format.clvr` | 20 laws | `DecimalValue` scale clamping, `I64.MIN` safety, zero-sign normalization, `effectiveMinFrac` and `effectiveMaxFrac` bounds, decimal-to-plural consistency, `DateTimeValue` clamping, `hourTo12` range, Sakamoto `gregorianWeekday` bounds and anchor dates |
 | Total | 71 of 71 user obligations proven | 0 `sorry`, 0 `admit`, 0 `axiom`, 0 `FAILED` |
 
-The repository pins CleverLang `0.3.0` in `clever-toolchain` and requires Rust `>= 1.99.1` (`rust-version = "1.99.1"` in `Cargo.toml`). Running `scripts/verify.sh prove` or uncached `clever prove` also requires Lean `v4.34.0`. Non-proof checks (`scripts/verify.sh prereqs fmt check clippy test examples`) run without Lean.
+The repository pins CleverLang `0.4.2` in `clever-toolchain` and requires Rust `>= 1.99.1` (`rust-version = "1.99.1"` in `Cargo.toml`). Running `scripts/verify.sh prove` or uncached `clever prove` also requires Lean `v4.34.0`. Non-proof checks (`scripts/verify.sh prereqs fmt check clippy test examples`) run without Lean.
 
 ## Documentation map
 

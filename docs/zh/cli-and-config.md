@@ -153,7 +153,7 @@ locale_enum = "AppLocale"
 
 | 步骤 | 检查内容 |
 | --- | --- |
-| `prereqs` | 系统必需工具、与 `clever-toolchain`（`0.3.0`）一致的 `clever`、`rustc`、`cargo`、`clippy`；请求 `prove` 或设置 `CLEVER_I18N_VERIFY_REQUIRE_LEAN=1` 时一并检查 `lean` |
+| `prereqs` | 系统必需工具、与 `clever-toolchain`（`0.4.2`）一致的 `clever`、`rustc`、`cargo`、`clippy`；请求 `prove` 或设置 `CLEVER_I18N_VERIFY_REQUIRE_LEAN=1` 时一并检查 `lean` |
 | `fmt` | 对 `runtime/`、`compiler/`、`examples/` 下所有受跟踪 `.clvr` 文件执行 `clever fmt --check` |
 | `check` | 对 `runtime/`、`compiler/`、`examples/` 下所有 `.clvr` 文件并发执行 `clever check` |
 | `clippy` | `cargo clippy --locked --workspace --all-targets -- -D warnings` |

@@ -153,7 +153,7 @@ Run the repository verification gates with `scripts/verify.sh`:
 
 | Step | What it checks |
 | --- | --- |
-| `prereqs` | Required system tools, pinned `clever` matching `clever-toolchain` (`0.3.0`), `rustc`, `cargo`, `clippy`, and `lean` when `prove` is requested or `CLEVER_I18N_VERIFY_REQUIRE_LEAN=1` |
+| `prereqs` | Required system tools, pinned `clever` matching `clever-toolchain` (`0.4.2`), `rustc`, `cargo`, `clippy`, and `lean` when `prove` is requested or `CLEVER_I18N_VERIFY_REQUIRE_LEAN=1` |
 | `fmt` | `clever fmt --check` on all tracked `.clvr` files under `runtime/`, `compiler/`, and `examples/` |
 | `check` | Parallel `clever check` on all `.clvr` files under `runtime/`, `compiler/`, and `examples/` |
 | `clippy` | `cargo clippy --locked --workspace --all-targets -- -D warnings` |

@@ -1,7 +1,7 @@
 # clever.lock (SPEC-v3 §8.4): the trust surface of every dependency this package
 # uses. Written by `clever lock --accept`; `clever build` fails when it differs.
 version 1
-toolchain clever sha256:6eb685621adf5217012d43130a6d6f99041d962960ed78933a0d23698177bbef
+toolchain clever sha256:1fd659ceac7d420d5bd6e2b28af00cf3ad26580989633ba69ee39e0f1d24c506
 dep i18n
   def Eq.eq<i18n::CurrencyDisplay> fun code=sha256:fb0ecf8f5e3ed9cbe2f7b0affc223dc504516a1b9d688b21f11bfdd81680bccd spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&i18n::CurrencyDisplay, &i18n::CurrencyDisplay): Bool
   def Eq.eq<i18n::DecimalValue> fun code=sha256:8d68d70e6ef063832dfc74dec8c2721bd3d04490e59db7079a73cc16baa556a6 spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&i18n::DecimalValue, &i18n::DecimalValue): Bool
@@ -17,9 +17,9 @@ dep i18n
   def Ord.compare<i18n::NumberStyle> fun code=sha256:30bb25c17c664e27e88598fd9479f7d04898667213b9ca2e7b861aadc892f37f spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&i18n::NumberStyle, &i18n::NumberStyle): Ordering
   def Show.show<i18n::CurrencyDisplay> fun code=sha256:539145d017b20eeae4f93c9ff580e396310de48705ac31f4a6530ce7fe6499b3 spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&i18n::CurrencyDisplay, &mut Bytes): Unit
   def Show.show<i18n::DecimalValue> fun code=sha256:2113fedc644c55d2b17f0e558f7f9279cd4e9c4543a5a41caea4fe5fb113b96b spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&i18n::DecimalValue, &mut Bytes): Unit
-  def Show.show<i18n::Locale> fun code=sha256:350f7c5ac5c70960dc63b2dc3c62856f6fa26a4591ee9c00ff16652ce6aba87d spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&i18n::Locale, &mut Bytes): Unit
+  def Show.show<i18n::Locale> fun code=sha256:2f011b955ea8478c83b0228bf51af173156828e14f92fea68932d0c90adff4b5 spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&i18n::Locale, &mut Bytes): Unit
   def Show.show<i18n::LocaleError> fun code=sha256:0413534245edc3dbf579c93a04d679c8980ef37e1208121159b4ddd6716d95f6 spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&i18n::LocaleError, &mut Bytes): Unit
-  def Show.show<i18n::NumberFormatOptions> fun code=sha256:5851251662b0191c215b041c6c71eca550cc570c5c9b5e9800601346bb7b7998 spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&i18n::NumberFormatOptions, &mut Bytes): Unit
+  def Show.show<i18n::NumberFormatOptions> fun code=sha256:9fdf5dc28169a90a99b67f12ede7dad6de846218175d0ae76a6e31543bbd14f6 spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&i18n::NumberFormatOptions, &mut Bytes): Unit
   def Show.show<i18n::NumberStyle> fun code=sha256:acd33b5651d03054225a2feda070772872b065f9afd88ecf695f7cbb09267589 spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&i18n::NumberStyle, &mut Bytes): Unit
   def Show.show<i18n::PluralCategory> fun code=sha256:0bf6f3edd8b7fc46cd116ba93b23f5f9a5dc131045de16a3d4c665377c5f7c3b spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&i18n::PluralCategory, &mut Bytes): Unit
   def Show.show<i18n::PluralOperands> fun code=sha256:0ba5a4b66fa38ffb719ca43dadac2082803484e18d7002de8b4589f1a849a353 spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&i18n::PluralOperands, &mut Bytes): Unit
@@ -49,7 +49,7 @@ dep i18n
   def i18n::Locale$parent fun code=sha256:0f338f1f1920fa3b62eb3b70f0e33e728c32026df6ebe5ff647bf670bf5b9370 spec=sha256:6e1c9dafe4e4f6e67b3587c7b369b1e0b1b8de84d1c4153da24254d521cfbefd sig=(&i18n::Locale): i18n::Locale?
   def i18n::Locale$specificity fun code=sha256:7f07ec7d4f62a878ea8bb92223060c14d7fe21935ef0fe7aa3327acb6007f779 spec=sha256:6e1c9dafe4e4f6e67b3587c7b369b1e0b1b8de84d1c4153da24254d521cfbefd sig=(&i18n::Locale): U8
   def i18n::Locale$toTag fun code=sha256:a3018b40001f49a75bff9ebbbfba6e35799fba90b4201297754cbe59dfa1c3b9 spec=sha256:6e1c9dafe4e4f6e67b3587c7b369b1e0b1b8de84d1c4153da24254d521cfbefd sig=(&i18n::Locale): Bytes
-  def i18n::Locale$toTag$lam2584_17 fun code=sha256:3498ce321347fe4dfcfee2dab12c0537ea74b630138099051770f568d5215cab spec=sha256:3cac3bf629b824e4a854010f97bcef2dc967db03365ee24b3dde6995536a8b1f sig=(&Bytes, &Bytes, &Bytes, &Bytes, &mut StringBuilder): Unit
+  def i18n::Locale$toTag$lam0 fun code=sha256:3498ce321347fe4dfcfee2dab12c0537ea74b630138099051770f568d5215cab spec=sha256:3cac3bf629b824e4a854010f97bcef2dc967db03365ee24b3dde6995536a8b1f sig=(&Bytes, &Bytes, &Bytes, &Bytes, &mut StringBuilder): Unit
   def i18n::LocaleError data code=sha256:f2af6607fe391ae4ad535fe550b6a46e62b04eae1095036b79deb75b53558a1f spec=sha256:a3df5f61e176c58cf86b9d980146e8cb5fef5954e46c1c9f6456e658ade5fd18
   def i18n::MAX_DECIMAL_SCALE const code=sha256:ab3f75763b4ff1354a56ab4126a02ebf7890cad2a31aa7252d60a2ff8463303c spec=sha256:b3286a98c283ffe5e8fc79b75c83599b324678821b2ebaf2ddb33d6975948703
   def i18n::MAX_VARIANTS const code=sha256:5bcc4fe3567b9fdd3cd1894d8f9e7f8d744b7cd2607247e7324e1886e0ffce59 spec=sha256:b3286a98c283ffe5e8fc79b75c83599b324678821b2ebaf2ddb33d6975948703
@@ -119,7 +119,7 @@ dep i18n
   def i18n::locale::isScriptSubtag fun code=sha256:571c1f59df450cdef2c0a7c54a744aebce7c05064b2ba69f8e43e6281ea6d69d spec=sha256:3b72eb78da2d892127d42b0e61245d2d00184a3280dea3321874eae174caea3a sig=(&Slice<U8>, U64, U64): Bool
   def i18n::locale::isVariantSubtag fun code=sha256:0a822df34194935337c9a41a1cf7880326739edb85a0ff62b9e453ec225e09ca spec=sha256:3b72eb78da2d892127d42b0e61245d2d00184a3280dea3321874eae174caea3a sig=(&Slice<U8>, U64, U64): Bool
   def i18n::locale::joinWithDash fun code=sha256:ee3725955d47be51150d25548c74431051fea254311363599a4f436337921aec spec=sha256:6e1c9dafe4e4f6e67b3587c7b369b1e0b1b8de84d1c4153da24254d521cfbefd sig=(&Buf<Bytes>): Bytes
-  def i18n::locale::joinWithDash$lam2438_15 fun code=sha256:59ed5cd7e1c120aa2bdd2d03a1d4826b268d9dc3f9c56023a7a27e17ad1d5791 spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&Buf<Bytes>, &mut StringBuilder): Unit
+  def i18n::locale::joinWithDash$lam0 fun code=sha256:59ed5cd7e1c120aa2bdd2d03a1d4826b268d9dc3f9c56023a7a27e17ad1d5791 spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&Buf<Bytes>, &mut StringBuilder): Unit
   def i18n::locale::sliceLower fun code=sha256:17a95d4adc5dfe5e2c6ecbd005bea309bbbb65c93084dc54cb2a103210acf647 spec=sha256:3b72eb78da2d892127d42b0e61245d2d00184a3280dea3321874eae174caea3a sig=(&Slice<U8>, U64, U64): Bytes
   def i18n::locale::sliceTitle fun code=sha256:55416ae964728ea05b5f384c146cad2d7ae43c9c63d33ff8b6f4eb949194d1ad spec=sha256:3b72eb78da2d892127d42b0e61245d2d00184a3280dea3321874eae174caea3a sig=(&Slice<U8>, U64, U64): Bytes
   def i18n::locale::sliceUpper fun code=sha256:bbb11c35ba804e7a6320f34fd6b0fc9a49a75515f2688fb2490e1da61084e735 spec=sha256:3b72eb78da2d892127d42b0e61245d2d00184a3280dea3321874eae174caea3a sig=(&Slice<U8>, U64, U64): Bytes

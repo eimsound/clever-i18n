@@ -6,7 +6,7 @@ This guide installs the required toolchains, builds the `clever-i18n` CLI, initi
 
 `clever-i18n` requires two toolchains for building and code generation, plus an optional third toolchain for formal proofs:
 
-- **CleverLang `0.3.0`.** Pinned in `clever-toolchain` at the repository root. Install the checksum-verified release with `scripts/install-clever.sh`, or place the `clever` shim in `~/.clever/bin` (with `~/.local/bin` supported as a fallback).
+- **CleverLang `0.4.2`.** Pinned in `clever-toolchain` at the repository root. Install the checksum-verified release with `scripts/install-clever.sh`, or place the `clever` shim in `~/.clever/bin` (with `~/.local/bin` supported as a fallback).
 - **Rust `>= 1.99.1`.** Matches `rust-version = "1.99.1"` in `Cargo.toml`. Install `cargo`, `rustc`, `clippy`, a C compiler (`cc`), and an archiver (`ar`) so `crates/clever-i18n-core/build.rs` can compile the CleverLang AOT compiler into a static C11 library.
 - **Lean `v4.34.0` (optional).** Needed only for uncached `clever prove` or `scripts/verify.sh prove`. Install it via `scripts/install-lean.sh`, `elan toolchain install leanprover/lean4:v4.34.0`, or by setting `CLEVER_LEAN` to a Lean `v4.34.0` binary.
 

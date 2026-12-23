@@ -6,7 +6,7 @@
 
 构建与代码生成需要两套工具链，运行形式化证明时另需 Lean：
 
-- **CleverLang `0.3.0`。** 仓库根目录的 `clever-toolchain` 锁定了该版本。可通过 `scripts/install-clever.sh` 安装带校验和验证的发布版，或使用 `~/.clever/bin` 下的 `clever`（脚本与测试也兼容 `~/.local/bin`）。
+- **CleverLang `0.4.2`。** 仓库根目录的 `clever-toolchain` 锁定了该版本。可通过 `scripts/install-clever.sh` 安装带校验和验证的发布版，或使用 `~/.clever/bin` 下的 `clever`（脚本与测试也兼容 `~/.local/bin`）。
 - **Rust `>= 1.99.1`。** 与 `Cargo.toml` 中的 `rust-version = "1.99.1"` 一致。需要安装 `cargo`、`rustc`、`clippy`、C 编译器（`cc`）和归档工具（`ar`），供 `crates/clever-i18n-core/build.rs` 将 CleverLang AOT 编译器编译为静态 C11 库。
 - **Lean `v4.34.0`（可选）。** 仅在运行未命中缓存的 `clever prove` 或 `scripts/verify.sh prove` 时需要。可通过 `scripts/install-lean.sh`、`elan toolchain install leanprover/lean4:v4.34.0` 安装，或通过 `CLEVER_LEAN` 指定 Lean `v4.34.0` 可执行文件路径。
 
