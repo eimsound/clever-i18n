@@ -66,43 +66,56 @@ fun isReservedLocaleMethod(identifier: &String): Bool =
   identifier == "direction" ||
   identifier == "discriminant" ||
   identifier == "eq" ||
+  identifier == "fromDiscriminant" ||
+  identifier == "share" ||
   identifier == "show" ||
   identifier == "toTag"
 
 fun isReservedTypeName(identifier: &String): Bool =
+  identifier == "Arbitrary" ||
   identifier == "Args" ||
   identifier == "Array" ||
+  identifier == "Atomic" ||
   identifier == "BasicFormatter" ||
   identifier == "Bool" ||
   identifier == "Buf" ||
   identifier == "Bytes" ||
   identifier == "CardinalRuleId" ||
+  identifier == "Channel" ||
   identifier == "Clock" ||
+  identifier == "Codec" ||
   identifier == "CurrencyDisplay" ||
   identifier == "DateTimeFormatOptions" ||
   identifier == "DateTimeStyle" ||
   identifier == "DateTimeValue" ||
   identifier == "DecimalValue" ||
   identifier == "Eq" ||
+  identifier == "Err" ||
   identifier == "F32" ||
   identifier == "F64" ||
   identifier == "FastF32" ||
   identifier == "Fs" ||
+  identifier == "Hash" ||
   identifier == "I128" ||
   identifier == "I16" ||
   identifier == "I32" ||
   identifier == "I64" ||
   identifier == "I8" ||
   identifier == "Io" ||
+  identifier == "Jit" ||
   identifier == "L10nFormatter" ||
   identifier == "Locale" ||
   identifier == "LocaleError" ||
+  identifier == "Locked" ||
   identifier == "Map" ||
+  identifier == "Mmio" ||
   identifier == "MonthStyle" ||
   identifier == "Net" ||
+  identifier == "None" ||
   identifier == "NumberFormatOptions" ||
   identifier == "NumberStyle" ||
   identifier == "NumericStyle" ||
+  identifier == "Ok" ||
   identifier == "Option" ||
   identifier == "Ord" ||
   identifier == "Ordering" ||
@@ -110,12 +123,16 @@ fun isReservedTypeName(identifier: &String): Bool =
   identifier == "PluralCategory" ||
   identifier == "PluralOperands" ||
   identifier == "Result" ||
+  identifier == "Rng" ||
   identifier == "Secret" ||
   identifier == "Set" ||
+  identifier == "Share" ||
   identifier == "Show" ||
   identifier == "Slice" ||
+  identifier == "Some" ||
   identifier == "String" ||
   identifier == "StringBuilder" ||
+  identifier == "Task" ||
   identifier == "TextDirection" ||
   identifier == "TextWidth" ||
   identifier == "U128" ||
@@ -342,7 +359,12 @@ fun checkPackageName(packageName: &String): Result<Unit, PackageNameError> {
       for (j in segmentStart until i) { segmentBytes.push(bytes[j]) }
       val segment = String(segmentBytes)
       if (segmentIndex == 0u64) { firstSegment = segment.share() }
-      if (segment.len == 0u64 || !isValidCleverIdent(segment) || isCleverKeyword(segment)) {
+      if (
+        segment.len == 0u64 ||
+          !isValidCleverIdent(segment) ||
+          isCleverKeyword(segment) ||
+          segment == "this"
+      ) {
         return Err(PackageNameError.InvalidSegment(segment))
       }
       segmentStart = i + 1u64

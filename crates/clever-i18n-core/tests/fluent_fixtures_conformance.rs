@@ -1690,7 +1690,7 @@ fn reserved_clever_symbols_and_runtime_helpers_emit_e5002() {
         "$buildString parameter",
     );
 
-    // Built-in / derived CleverLang enum methods (`copy`, `discriminant`, `eq`, `show`)
+    // Built-in / derived CleverLang enum methods (`copy`, `discriminant`, `eq`, `fromDiscriminant`, `share`, `show`) & `this`
     assert_e5002(default_config, "copy = Copy\n", "copy message");
     assert_e5002(
         default_config,
@@ -1698,12 +1698,55 @@ fn reserved_clever_symbols_and_runtime_helpers_emit_e5002() {
         "discriminant message",
     );
     assert_e5002(default_config, "eq = Equal\n", "eq message");
+    assert_e5002(
+        default_config,
+        "from-discriminant = FromDiscriminant\n",
+        "from-discriminant message",
+    );
+    assert_e5002(default_config, "share = Share\n", "share message");
     assert_e5002(default_config, "show = Show\n", "show message");
+    assert_e5002(default_config, "this = This\n", "this message");
 
-    // Built-in / prelude CleverLang type, trait, and capability names in `codegen.locale_enum`
+    // Reserved `this` segment in `codegen.package`
+    for bad_package in ["this", "this.i18n", "app.this"] {
+        let config = format!(
+            "[i18n]\ndefault_locale = \"en\"\nlocales = [\"en\"]\n\n[codegen]\npackage = \"{bad_package}\"\n"
+        );
+        assert_e5002(&config, "hello = Hello\n", bad_package);
+    }
+
+    // Built-in / prelude CleverLang type, constructor, trait, and capability names in `codegen.locale_enum`
     for reserved_type in [
-        "Secret", "Slice", "Vec", "Map", "Set", "FastF32", "Eq", "Show", "Ord", "Ordering", "Io",
-        "Fs", "Net", "Args", "Clock",
+        "Secret",
+        "Slice",
+        "Vec",
+        "Map",
+        "Set",
+        "FastF32",
+        "Eq",
+        "Show",
+        "Ord",
+        "Ordering",
+        "Io",
+        "Fs",
+        "Net",
+        "Args",
+        "Clock",
+        "Some",
+        "None",
+        "Ok",
+        "Err",
+        "Share",
+        "Hash",
+        "Arbitrary",
+        "Codec",
+        "Rng",
+        "Jit",
+        "Mmio",
+        "Task",
+        "Channel",
+        "Locked",
+        "Atomic",
     ] {
         let config = format!(
             "[i18n]\ndefault_locale = \"en\"\nlocales = [\"en\"]\n\n[codegen]\nlocale_enum = \"{reserved_type}\"\n"

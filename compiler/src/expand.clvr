@@ -1175,9 +1175,9 @@ internal partial fun resolveAndInlineLocale(
   inlinedArena: &mut InlinedArena,
   diagnostics: &mut Diagnostics,
 ): InlinedLocaleCatalog {
-  val language = graph.locales[localeIndex].language.share()
+  val localeTag = graph.canonicalTags[localeIndex].share()
   var state = ExpanderState(
-    graph.canonicalTags[localeIndex].share(),
+    localeTag.share(),
     useIsolating,
     graph.fallbackChains[localeIndex].share(),
     Buf<String>(),
@@ -1206,7 +1206,7 @@ internal partial fun resolveAndInlineLocale(
       inlinedArena,
       localeIndex,
       catalogs[localeIndex].messages[messageIndex],
-      language,
+      localeTag,
       diagnostics,
     )
     strIndexInsert(messagesById, message.id.share(), messages.len)

@@ -248,12 +248,12 @@ internal fun buildValidatedLocales(
     }
     validated.push(
       ValidatedLocale(
-        canonical,
+        canonical.share(),
         cloneLocale(locale),
         variantNames[localeIndex].share(),
         locale.direction(),
-        cardinalRuleFn(locale.language),
-        ordinalRuleFn(locale.language),
+        cardinalRuleFn(canonical),
+        ordinalRuleFn(canonical),
         chainVariants,
       ),
     )

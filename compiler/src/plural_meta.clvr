@@ -79,6 +79,7 @@ fun cardinalRuleFnName(rule: CardinalRuleId): String = when (rule) {
   CardinalRuleId.Ga -> "cardinalGa"
   CardinalRuleId.Ro -> "cardinalRo"
   CardinalRuleId.Mk -> "cardinalMk"
+  CardinalRuleId.PtPt -> "cardinalPtPt"
 }
 
 fun ordinalRuleFnName(rule: OrdinalRuleId): String = when (rule) {
@@ -121,7 +122,11 @@ fun validCardinalCategories(language: &String): Buf<PluralCategory> {
       output.push(PluralCategory.One)
       output.push(PluralCategory.Other)
     }
-    CardinalRuleId.It, CardinalRuleId.Fr, CardinalRuleId.Pt, CardinalRuleId.Es -> {
+    CardinalRuleId.It,
+    CardinalRuleId.Fr,
+    CardinalRuleId.Pt,
+    CardinalRuleId.PtPt,
+    CardinalRuleId.Es -> {
       output.push(PluralCategory.One)
       output.push(PluralCategory.Many)
       output.push(PluralCategory.Other)

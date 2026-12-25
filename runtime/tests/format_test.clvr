@@ -231,13 +231,30 @@ fun testPluralOperands(output: &mut Out): Bool {
     return false
   }
 
-  // U64.MAX with Percent must never trap
+  // U64.MAX with Percent folds modulo 1_000_000 into [1_000_000, 2_000_000) without trapping:
+  // 18446744073709551615 * 100 = 1844674407370955161500 -> 1_000_000 + 161_500 = 1_161_500.
   val hugePercentOperands = decimalFromU64(maximumU64).toPluralOperandsWithOptions(percentOptions)
   if (
-    hugePercentOperands.integerDigits != maximumU64 ||
-      hugePercentOperands.fractionDigitCount != 0u8
+    hugePercentOperands.integerDigits != 1_161_500u64 ||
+      hugePercentOperands.fractionDigitCount != 0u8 ||
+      cardinalAr(hugePercentOperands) != PluralCategory.Other ||
+      cardinalRu(hugePercentOperands) != PluralCategory.Many
   ) {
     output.println(b"FAIL toPluralOperandsWithOptions U64.MAX percent")
+    return false
+  }
+
+  // Exact multiple of 1_000_000 exceeding U64.MAX preserves i != 0 and i % 1_000_000 == 0 (Many).
+  val hugeExactMillionOperands =
+    decimalFromU64(1_000_000_000_000_000_000u64).toPluralOperandsWithOptions(percentOptions)
+  if (
+    hugeExactMillionOperands.integerDigits != 1_000_000u64 ||
+      hugeExactMillionOperands.fractionDigitCount != 0u8 ||
+      cardinalFr(hugeExactMillionOperands) != PluralCategory.Many ||
+      cardinalPt(hugeExactMillionOperands) != PluralCategory.Many ||
+      cardinalPtPt(hugeExactMillionOperands) != PluralCategory.Many
+  ) {
+    output.println(b"FAIL toPluralOperandsWithOptions huge exact million percent")
     return false
   }
   true

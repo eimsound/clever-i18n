@@ -1255,7 +1255,14 @@ private partial fun emitPluralCategoryDispatch(
 }
 
 private fun formatExactPluralInt(number: ExactPluralNumber): String? = when (number) {
-  is ExactPluralNumber.I64 -> Some("${number.value}i64")
+  is ExactPluralNumber.I64 -> {
+    val minimumI64 = -9223372036854775807i64 -% 1i64
+    if (number.value == minimumI64) {
+      Some("(-9223372036854775807i64 -% 1i64)")
+    } else {
+      Some("${number.value}i64")
+    }
+  }
   is ExactPluralNumber.U64 -> Some("${number.value}u64")
   is ExactPluralNumber.Decimal -> null
 }

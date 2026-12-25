@@ -159,7 +159,7 @@ private partial fun wireWriteRawExpr(output: &mut Buf<U8>, raw: &RawArena, expre
     }
     is RawExpr.FunctionCall -> {
       wireWriteU8(output, 5u8)
-      wireWriteU8(output, builtinFuncTag(expression.function))
+      wireWriteU8(output, expression.function.discriminant)
       wireWriteRawFuncArg(output, expression.argument)
       wireWriteRawNamedArgs(output, expression.options)
       wireWriteSpan(output, expression.span)
@@ -194,72 +194,6 @@ private partial fun wireWriteRawPattern(output: &mut Buf<U8>, raw: &RawArena, pa
     }
   }
   wireWriteSpan(output, raw.patterns[patternIndex].span)
-}
-
-private fun builtinFuncTag(function: BuiltinFunction): U8 = when (function) {
-  BuiltinFunction.Number -> 0u8
-  BuiltinFunction.DateTime -> 1u8
-}
-
-private fun pluralKindTag(kind: PluralKind): U8 = when (kind) {
-  PluralKind.Cardinal -> 0u8
-  PluralKind.Ordinal -> 1u8
-}
-
-private fun pluralCategoryTag(category: PluralCategory): U8 = when (category) {
-  PluralCategory.Zero -> 0u8
-  PluralCategory.One -> 1u8
-  PluralCategory.Two -> 2u8
-  PluralCategory.Few -> 3u8
-  PluralCategory.Many -> 4u8
-  PluralCategory.Other -> 5u8
-}
-
-private fun textDirectionTag(direction: TextDirection): U8 = when (direction) {
-  TextDirection.Ltr -> 0u8
-  TextDirection.Rtl -> 1u8
-}
-
-private fun numberStyleTag(style: NumberStyle): U8 = when (style) {
-  NumberStyle.Decimal -> 0u8
-  NumberStyle.Currency -> 1u8
-  NumberStyle.Percent -> 2u8
-}
-
-private fun currencyDisplayTag(display: CurrencyDisplay): U8 = when (display) {
-  CurrencyDisplay.Symbol -> 0u8
-  CurrencyDisplay.Code -> 1u8
-  CurrencyDisplay.Name -> 2u8
-}
-
-private fun dateTimeStyleTag(style: DateTimeStyle): U8 = when (style) {
-  DateTimeStyle.None -> 0u8
-  DateTimeStyle.Full -> 1u8
-  DateTimeStyle.Long -> 2u8
-  DateTimeStyle.Medium -> 3u8
-  DateTimeStyle.Short -> 4u8
-}
-
-private fun textWidthTag(width: TextWidth): U8 = when (width) {
-  TextWidth.None -> 0u8
-  TextWidth.Narrow -> 1u8
-  TextWidth.Short -> 2u8
-  TextWidth.Long -> 3u8
-}
-
-private fun numericStyleTag(style: NumericStyle): U8 = when (style) {
-  NumericStyle.None -> 0u8
-  NumericStyle.Numeric -> 1u8
-  NumericStyle.TwoDigit -> 2u8
-}
-
-private fun monthStyleTag(style: MonthStyle): U8 = when (style) {
-  MonthStyle.None -> 0u8
-  MonthStyle.Numeric -> 1u8
-  MonthStyle.TwoDigit -> 2u8
-  MonthStyle.Narrow -> 3u8
-  MonthStyle.Short -> 4u8
-  MonthStyle.Long -> 5u8
 }
 
 private fun wireWriteValidatedNumArg(output: &mut Buf<U8>, argument: &ValidatedNumberArg) {
@@ -298,13 +232,14 @@ private fun wireWriteMessageAnns(output: &mut Buf<U8>, annotations: &MessageAnno
   }
   wireWriteU32(output, annotations.pluralKinds.len.checkedU32())
   for (i in 0u64 until annotations.pluralKinds.len) {
+    val pluralKind = annotations.pluralKinds[i].kind
     wireWriteString(output, annotations.pluralKinds[i].name)
-    wireWriteU8(output, pluralKindTag(annotations.pluralKinds[i].kind))
+    wireWriteU8(output, pluralKind.discriminant)
     wireWriteSpan(output, annotations.pluralKinds[i].span)
   }
   wireWriteBool(output, annotations.hasDefaultPlural)
   if (annotations.hasDefaultPlural) {
-    wireWriteU8(output, pluralKindTag(annotations.defaultPluralKind))
+    wireWriteU8(output, annotations.defaultPluralKind.discriminant)
     wireWriteSpan(output, annotations.defaultPluralSpan)
   }
 }
@@ -363,7 +298,7 @@ private fun wireWriteParamType(output: &mut Buf<U8>, parameterType: ParamType) {
 }
 
 private fun wireWriteNumberOpts(output: &mut Buf<U8>, options: &NumberFormatOptions) {
-  wireWriteU8(output, numberStyleTag(options.style))
+  wireWriteU8(output, options.style.discriminant)
   wireWriteBool(output, options.useGrouping)
   wireWriteU8(output, options.minimumIntegerDigits)
   wireWriteU8(output, options.minimumFractionDigits)
@@ -371,23 +306,23 @@ private fun wireWriteNumberOpts(output: &mut Buf<U8>, options: &NumberFormatOpti
   if (options.hasMaximumFractionDigits) { wireWriteU8(output, options.maximumFractionDigits) }
   wireWriteBool(output, options.currency.len > 0u64)
   if (options.currency.len > 0u64) { wireWriteString(output, options.currency) }
-  wireWriteU8(output, currencyDisplayTag(options.currencyDisplay))
+  wireWriteU8(output, options.currencyDisplay.discriminant)
 }
 
 private fun wireWriteDateTimeOpts(output: &mut Buf<U8>, options: &DateTimeFormatOptions) {
-  wireWriteU8(output, dateTimeStyleTag(options.dateStyle))
-  wireWriteU8(output, dateTimeStyleTag(options.timeStyle))
+  wireWriteU8(output, options.dateStyle.discriminant)
+  wireWriteU8(output, options.timeStyle.discriminant)
   wireWriteBool(output, options.hasHour12)
   if (options.hasHour12) { wireWriteBool(output, options.hour12) }
-  wireWriteU8(output, textWidthTag(options.weekday))
-  wireWriteU8(output, textWidthTag(options.era))
-  wireWriteU8(output, numericStyleTag(options.year))
-  wireWriteU8(output, monthStyleTag(options.month))
-  wireWriteU8(output, numericStyleTag(options.day))
-  wireWriteU8(output, numericStyleTag(options.hour))
-  wireWriteU8(output, numericStyleTag(options.minute))
-  wireWriteU8(output, numericStyleTag(options.second))
-  wireWriteU8(output, textWidthTag(options.timeZoneName))
+  wireWriteU8(output, options.weekday.discriminant)
+  wireWriteU8(output, options.era.discriminant)
+  wireWriteU8(output, options.year.discriminant)
+  wireWriteU8(output, options.month.discriminant)
+  wireWriteU8(output, options.day.discriminant)
+  wireWriteU8(output, options.hour.discriminant)
+  wireWriteU8(output, options.minute.discriminant)
+  wireWriteU8(output, options.second.discriminant)
+  wireWriteU8(output, options.timeZoneName.discriminant)
 }
 
 private fun wireWriteExactPlural(output: &mut Buf<U8>, number: ExactPluralNumber) {
@@ -422,7 +357,7 @@ private partial fun wireWriteValidatedSelect(
       wireWriteString(output, select.select.parameterName)
       wireWriteString(output, select.select.parameterCleverName)
       wireWriteParamType(output, select.select.parameterType)
-      wireWriteU8(output, pluralKindTag(select.select.kind))
+      wireWriteU8(output, select.select.kind.discriminant)
       wireWriteString(output, select.select.ruleFunction)
       wireWriteBool(output, select.select.hasNumberOptions)
       if (select.select.hasNumberOptions) { wireWriteNumberOpts(
@@ -440,7 +375,8 @@ private partial fun wireWriteValidatedSelect(
       }
       wireWriteU32(output, select.select.categoryBranches.len.checkedU32())
       for (i in 0u64 until select.select.categoryBranches.len) {
-        wireWriteU8(output, pluralCategoryTag(select.select.categoryBranches[i].category))
+        val category = select.select.categoryBranches[i].category
+        wireWriteU8(output, category.discriminant)
         wireWriteValidatedPattern(
           output,
           validatedArena,
@@ -552,14 +488,13 @@ private partial fun wireWriteValidatedPattern(
 
 private fun readProjectConfig(reader: &mut WireReader, buffer: &Bytes): ProjectConfig {
   val useIsolating = reader.readBool(buffer)
-  val policyTag = reader.readU8(buffer)
-  val policy = if (policyTag == 0u8) {
-    MissingKeyPolicy.Error
-  } else if (policyTag == 1u8) {
-    MissingKeyPolicy.Fallback
-  } else {
-    reader.fail()
-    MissingKeyPolicy.Fallback
+  val policyOption = MissingKeyPolicy.fromDiscriminant(reader.readU8(buffer))
+  val policy = when (policyOption) {
+    is Some -> policyOption.value
+    None -> {
+      reader.fail()
+      MissingKeyPolicy.Fallback
+    }
   }
   val hasPackage = reader.readBool(buffer)
   val packageName = if (hasPackage) { reader.readString(buffer) } else { "" }
@@ -734,7 +669,7 @@ export fun i18nBuildLocaleGraph(input: &Bytes): Bytes {
         wireWriteString(response, graphResult.value.locales[i].script)
         wireWriteString(response, graphResult.value.locales[i].region)
         wireWriteString(response, graphResult.value.locales[i].variant)
-        wireWriteU8(response, textDirectionTag(graphResult.value.locales[i].direction()))
+        wireWriteU8(response, graphResult.value.locales[i].direction().discriminant)
       }
       wireWriteU32(response, graphResult.value.fallbackChains.len.checkedU32())
       for (i in 0u64 until graphResult.value.fallbackChains.len) {
@@ -784,7 +719,7 @@ export fun i18nInitStarter(input: &Bytes): Bytes {
       }
       val canonical = localeResult.value.toTag()
       val starterConfiguration = buildStarterConfig(canonical, hasPackage, packageName)
-      val starterFtl = buildStarterFtl(localeResult.value.language)
+      val starterFtl = buildStarterFtl(canonical)
       wireWriteU8(response, 0u8)
       wireWriteString(response, canonical)
       wireWriteString(response, starterConfiguration)
@@ -816,9 +751,10 @@ private partial fun wireWriteValidatedProject(output: &mut Buf<U8>, project: &Va
   wireWriteU64(output, project.defaultLocaleIndex)
   wireWriteU32(output, project.locales.len.checkedU32())
   for (i in 0u64 until project.locales.len) {
+    val direction = project.locales[i].direction
     wireWriteString(output, project.locales[i].tag)
     wireWriteString(output, project.locales[i].cleverVariant)
-    wireWriteU8(output, textDirectionTag(project.locales[i].direction))
+    wireWriteU8(output, direction.discriminant)
     wireWriteString(output, project.locales[i].cardinalFunction)
     wireWriteString(output, project.locales[i].ordinalFunction)
     wireWriteStringList(output, project.locales[i].fallbackChainVariants)

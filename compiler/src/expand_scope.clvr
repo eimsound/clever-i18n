@@ -320,7 +320,7 @@ internal fun findMessageEntry(
 
   for (chainIndex in 0u64 until state.fallbackChainIndices.len) {
     val localeIndex = state.fallbackChainIndices[chainIndex]
-    val language = graph.locales[localeIndex].language.share()
+    val language = graph.canonicalTags[localeIndex].share()
     val messageIndexOption = strIndexGet(catalogs[localeIndex].messagesById, name)
     when (messageIndexOption) {
       is Some -> {
@@ -378,7 +378,7 @@ internal fun findTermEntry(
 
   for (chainIndex in 0u64 until state.fallbackChainIndices.len) {
     val localeIndex = state.fallbackChainIndices[chainIndex]
-    val language = graph.locales[localeIndex].language.share()
+    val language = graph.canonicalTags[localeIndex].share()
     val termIndexOption = strIndexGet(catalogs[localeIndex].termsById, name)
     when (termIndexOption) {
       is Some -> {
