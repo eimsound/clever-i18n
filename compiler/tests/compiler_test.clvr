@@ -363,7 +363,22 @@ private fun testIdent(): String? {
       !isReservedTypeName("Fs") ||
       !isReservedTypeName("Net") ||
       !isReservedTypeName("Args") ||
-      !isReservedTypeName("Clock")
+      !isReservedTypeName("Clock") ||
+      !isReservedTypeName("Some") ||
+      !isReservedTypeName("None") ||
+      !isReservedTypeName("Ok") ||
+      !isReservedTypeName("Err") ||
+      !isReservedTypeName("Share") ||
+      !isReservedTypeName("Hash") ||
+      !isReservedTypeName("Arbitrary") ||
+      !isReservedTypeName("Codec") ||
+      !isReservedTypeName("Rng") ||
+      !isReservedTypeName("Jit") ||
+      !isReservedTypeName("Mmio") ||
+      !isReservedTypeName("Task") ||
+      !isReservedTypeName("Channel") ||
+      !isReservedTypeName("Locked") ||
+      !isReservedTypeName("Atomic")
   ) {
     return Some("reserved builtin types")
   }
@@ -371,9 +386,14 @@ private fun testIdent(): String? {
     !isReservedLocaleMethod("copy") ||
       !isReservedLocaleMethod("discriminant") ||
       !isReservedLocaleMethod("eq") ||
+      !isReservedLocaleMethod("fromDiscriminant") ||
+      !isReservedLocaleMethod("share") ||
       !isReservedLocaleMethod("show")
   ) {
     return Some("reserved locale methods")
+  }
+  if (!(checkPackageName("this.app") is Err) || !(checkPackageName("app.this") is Err)) {
+    return Some("checkPackageName reject this")
   }
   if (!isReservedRuntimeHelper("buildString")) {
     return Some("reserved runtime helper buildString")
@@ -387,14 +407,25 @@ private fun testIdent(): String? {
 private fun testPluralMeta(): String? {
   if (resolveCardinalRule("en") != CardinalRuleId.En) { return Some("resolveCardinalRule en") }
   if (resolveCardinalRule("ar") != CardinalRuleId.Ar) { return Some("resolveCardinalRule ar") }
+  if (resolveCardinalRule("pt") != CardinalRuleId.Pt) { return Some("resolveCardinalRule pt") }
+  if (resolveCardinalRule("pt-BR") != CardinalRuleId.Pt) {
+    return Some("resolveCardinalRule pt-BR")
+  }
+  if (resolveCardinalRule("pt-PT") != CardinalRuleId.PtPt) {
+    return Some("resolveCardinalRule pt-PT")
+  }
   if (resolveOrdinalRule("en") != OrdinalRuleId.En) { return Some("resolveOrdinalRule en") }
   if (cardinalRuleFn("en") != "cardinalEn") { return Some("cardinalEn") }
   if (cardinalRuleFn("ru") != "cardinalRu") { return Some("cardinalRu") }
   if (cardinalRuleFn("ar") != "cardinalAr") { return Some("cardinalAr") }
   if (cardinalRuleFn("zh") != "cardinalOther") { return Some("cardinalZh") }
+  if (cardinalRuleFn("pt") != "cardinalPt") { return Some("cardinalPt") }
+  if (cardinalRuleFn("pt-BR") != "cardinalPt") { return Some("cardinalPtBR") }
+  if (cardinalRuleFn("pt-PT") != "cardinalPtPt") { return Some("cardinalPtPt") }
   if (ordinalRuleFn("en") != "ordinalEn") { return Some("ordinalEn") }
   var cardinalCount = 0u64
   var seenCardinalMk = false
+  var seenCardinalPtPt = false
   for (rawDiscriminant in 0u64 until 256u64) {
     val ruleOption = CardinalRuleId.fromDiscriminant(rawDiscriminant.truncU8())
     when (ruleOption) {
@@ -404,6 +435,7 @@ private fun testPluralMeta(): String? {
           return Some("isPluralRuleFn cardinal $ruleName")
         }
         if (ruleOption.value == CardinalRuleId.Mk) { seenCardinalMk = true }
+        if (ruleOption.value == CardinalRuleId.PtPt) { seenCardinalPtPt = true }
         cardinalCount = cardinalCount + 1u64
       }
       None -> {}
@@ -425,7 +457,13 @@ private fun testPluralMeta(): String? {
       None -> {}
     }
   }
-  if (cardinalCount != 23u64 || ordinalCount != 13u64 || !seenCardinalMk || !seenOrdinalCa) {
+  if (
+    cardinalCount != 24u64 ||
+      ordinalCount != 13u64 ||
+      !seenCardinalMk ||
+      !seenCardinalPtPt ||
+      !seenOrdinalCa
+  ) {
     return Some("isPluralRuleFn rule counts")
   }
   if (
@@ -444,6 +482,7 @@ private fun testPluralMeta(): String? {
   if (!containsPluralCategory(englishCategories, PluralCategory.One)) { return Some("en has one") }
   if (containsPluralCategory(chineseCategories, PluralCategory.One)) { return Some("zh no one") }
   if (!containsPluralCategory(arabicCategories, PluralCategory.Few)) { return Some("ar has few") }
+  val operandsZero = decimalFromI64(0i64).toPluralOperands()
   val operandsOne = decimalFromI64(1i64).toPluralOperands()
   val operandsTwo = decimalFromI64(2i64).toPluralOperands()
   if (evalPluralOperands("en", PluralKind.Cardinal, operandsOne) != PluralCategory.One) {
@@ -451,6 +490,15 @@ private fun testPluralMeta(): String? {
   }
   if (evalPluralOperands("en", PluralKind.Ordinal, operandsTwo) != PluralCategory.Two) {
     return Some("eval en ordinal 2")
+  }
+  if (evalPluralOperands("pt-PT", PluralKind.Cardinal, operandsZero) != PluralCategory.Other) {
+    return Some("eval pt-PT cardinal 0")
+  }
+  if (evalPluralOperands("pt-PT", PluralKind.Cardinal, operandsOne) != PluralCategory.One) {
+    return Some("eval pt-PT cardinal 1")
+  }
+  if (evalPluralOperands("pt-BR", PluralKind.Cardinal, operandsZero) != PluralCategory.One) {
+    return Some("eval pt-BR cardinal 0")
   }
   null
 }

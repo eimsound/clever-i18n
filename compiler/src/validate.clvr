@@ -339,6 +339,7 @@ private fun assignMethodNames(
     if (
       !isValidCleverIdent(methodName) ||
         isCleverKeyword(methodName) ||
+        methodName == "this" ||
         isReservedLocaleMethod(methodName)
     ) {
       diagnostics.push(

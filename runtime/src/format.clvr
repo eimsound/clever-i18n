@@ -351,6 +351,15 @@ private fun operandsFromParts(
   )
 }
 
+internal fun foldPluralIntegerPart(value: U128): U64 {
+  val maximumU64: U128 = 0xFFFFFFFFFFFFFFFFu128
+  if (value > maximumU64) {
+    1_000_000u64 +% (value % 1_000_000u128).truncU64()
+  } else {
+    value.truncU64()
+  }
+}
+
 impl DecimalValue {
   fun toPluralOperands(&this): PluralOperands {
     val clampedScale = clampScale(scale)
@@ -361,14 +370,8 @@ impl DecimalValue {
 
   fun toPluralOperandsWithOptions(&this, options: &NumberFormatOptions): PluralOperands {
     val resolved = resolveDecimalWithOptions(this, options)
-    val maximumU64: U128 = 0xFFFFFFFFFFFFFFFFu128
-    val clampedIntegerPart: U64 =
-      if (resolved.integerPart > maximumU64) {
-        0xFFFFFFFFFFFFFFFFu64
-      } else {
-        resolved.integerPart.truncU64()
-      }
-    operandsFromParts(clampedIntegerPart, resolved.fractionalDigits, resolved.scale)
+    val foldedIntegerPart = foldPluralIntegerPart(resolved.integerPart)
+    operandsFromParts(foldedIntegerPart, resolved.fractionalDigits, resolved.scale)
   }
 }
 
@@ -1387,3 +1390,88 @@ law gregorianWeekday_known_anchors():
   gregorianWeekday(-2147483647i32 -% 1i32, 1u8, 1u8) == 2u8
   proof by lean:
     rfl
+
+law foldPluralIntegerPart_preserves_moduli(value: U128):
+  (value > 0xFFFFFFFFFFFFFFFFu128 || foldPluralIntegerPart(value).toU128() == value) &&
+  (
+    value <= 0xFFFFFFFFFFFFFFFFu128 ||
+      (
+        foldPluralIntegerPart(value) >= 1_000_000u64 &&
+          foldPluralIntegerPart(value) < 2_000_000u64 &&
+          (foldPluralIntegerPart(value) % 10u64).toU128() == value % 10u128 &&
+          (foldPluralIntegerPart(value) % 100u64).toU128() == value % 100u128 &&
+          (foldPluralIntegerPart(value) % 1000u64).toU128() == value % 1000u128 &&
+          (foldPluralIntegerPart(value) % 1_000_000u64).toU128() == value % 1_000_000u128
+      )
+  )
+  proof by lean:
+    intro value
+    delta foldPluralIntegerPart
+    have hmax : (18446744073709551615#128 : BitVec 128).toNat = 2 ^ 64 - 1 := by decide
+    have h1m128 : (1000000#128 : BitVec 128).toNat = 1000000 := by decide
+    have h1m64 : (1000000 : UInt64).toNat = 1000000 := by decide
+    have h2m64 : (2000000 : UInt64).toNat = 2000000 := by decide
+    have h10_128 : (10#128 : BitVec 128).toNat = 10 := by decide
+    have h100_128 : (100#128 : BitVec 128).toNat = 100 := by decide
+    have h1000_128 : (1000#128 : BitVec 128).toNat = 1000 := by decide
+    have h10_64 : (10 : UInt64).toNat = 10 := by decide
+    have h100_64 : (100 : UInt64).toNat = 100 := by decide
+    have h1000_64 : (1000 : UInt64).toNat = 1000 := by decide
+    by_cases hgt : 2 ^ 64 - 1 < value.toNat
+    · have hgt_b : value > (18446744073709551615#128 : BitVec 128) := by
+        rw [gt_iff_lt, BitVec.lt_def, hmax]; exact hgt
+      have hnle_b : ¬(value ≤ (18446744073709551615#128 : BitVec 128)) := by
+        rw [BitVec.le_def, hmax]; omega
+      have hrem_nat : (value % (1000000#128 : BitVec 128)).toNat = value.toNat % 1000000 := by
+        rw [BitVec.toNat_umod, h1m128]
+      have hrem_lt : value.toNat % 1000000 < 1000000 := Nat.mod_lt _ (by omega)
+      have hrem64_nat : (UInt64.ofBitVec ((value % (1000000#128 : BitVec 128)).setWidth 64)).toNat =
+          value.toNat % 1000000 := by
+        change ((value % (1000000#128 : BitVec 128)).setWidth 64).toNat = value.toNat % 1000000
+        rw [BitVec.toNat_setWidth, hrem_nat]
+        exact Nat.mod_eq_of_lt (by omega)
+      have hfold_nat : ((1000000 : UInt64) + UInt64.ofBitVec ((value % (1000000#128 : BitVec 128)).setWidth 64)).toNat =
+          1000000 + value.toNat % 1000000 := by
+        rw [UInt64.toNat_add, h1m64, hrem64_nat]
+        exact Nat.mod_eq_of_lt (by omega)
+      have hge1m : ((1000000 : UInt64) + UInt64.ofBitVec ((value % (1000000#128 : BitVec 128)).setWidth 64)) ≥ (1000000 : UInt64) := by
+        rw [ge_iff_le, UInt64.le_iff_toNat_le, h1m64, hfold_nat]; omega
+      have hlt2m : ((1000000 : UInt64) + UInt64.ofBitVec ((value % (1000000#128 : BitVec 128)).setWidth 64)) < (2000000 : UInt64) := by
+        rw [UInt64.lt_iff_toNat_lt, h2m64, hfold_nat]; omega
+      have hmod10 : ((((1000000 : UInt64) + UInt64.ofBitVec ((value % (1000000#128 : BitVec 128)).setWidth 64)) % (10 : UInt64)).toBitVec.setWidth 128) =
+          value % (10#128 : BitVec 128) := by
+        apply BitVec.eq_of_toNat_eq
+        rw [BitVec.toNat_setWidth, UInt64.toNat_toBitVec, UInt64.toNat_mod, BitVec.toNat_umod, h10_64, h10_128, hfold_nat]
+        rw [Nat.mod_eq_of_lt (by omega)]
+        omega
+      have hmod100 : ((((1000000 : UInt64) + UInt64.ofBitVec ((value % (1000000#128 : BitVec 128)).setWidth 64)) % (100 : UInt64)).toBitVec.setWidth 128) =
+          value % (100#128 : BitVec 128) := by
+        apply BitVec.eq_of_toNat_eq
+        rw [BitVec.toNat_setWidth, UInt64.toNat_toBitVec, UInt64.toNat_mod, BitVec.toNat_umod, h100_64, h100_128, hfold_nat]
+        rw [Nat.mod_eq_of_lt (by omega)]
+        omega
+      have hmod1000 : ((((1000000 : UInt64) + UInt64.ofBitVec ((value % (1000000#128 : BitVec 128)).setWidth 64)) % (1000 : UInt64)).toBitVec.setWidth 128) =
+          value % (1000#128 : BitVec 128) := by
+        apply BitVec.eq_of_toNat_eq
+        rw [BitVec.toNat_setWidth, UInt64.toNat_toBitVec, UInt64.toNat_mod, BitVec.toNat_umod, h1000_64, h1000_128, hfold_nat]
+        rw [Nat.mod_eq_of_lt (by omega)]
+        omega
+      have hmod1m : ((((1000000 : UInt64) + UInt64.ofBitVec ((value % (1000000#128 : BitVec 128)).setWidth 64)) % (1000000 : UInt64)).toBitVec.setWidth 128) =
+          value % (1000000#128 : BitVec 128) := by
+        apply BitVec.eq_of_toNat_eq
+        rw [BitVec.toNat_setWidth, UInt64.toNat_toBitVec, UInt64.toNat_mod, BitVec.toNat_umod, h1m64, h1m128, hfold_nat]
+        rw [Nat.mod_eq_of_lt (by omega)]
+        omega
+      simp only [decide_eq_true hgt_b, decide_eq_false hnle_b, decide_eq_true hge1m, decide_eq_true hlt2m,
+        hmod10, hmod100, hmod1000, hmod1m, beq_self_eq_true, Bool.false_eq_true, ↓reduceIte]
+    · have hngt_b : ¬(value > (18446744073709551615#128 : BitVec 128)) := by
+        rw [gt_iff_lt, BitVec.lt_def, hmax]; omega
+      have hle_b : value ≤ (18446744073709551615#128 : BitVec 128) := by
+        rw [BitVec.le_def, hmax]; omega
+      have hround : ((UInt64.ofBitVec (value.setWidth 64)).toBitVec.setWidth 128) = value := by
+        apply BitVec.eq_of_toNat_eq
+        rw [BitVec.toNat_setWidth]
+        change (value.setWidth 64).toNat % 2 ^ 128 = value.toNat
+        rw [BitVec.toNat_setWidth, Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt (by omega)]
+      simp only [decide_eq_false hngt_b, decide_eq_true hle_b, hround, beq_self_eq_true,
+        Bool.false_eq_true, ↓reduceIte]

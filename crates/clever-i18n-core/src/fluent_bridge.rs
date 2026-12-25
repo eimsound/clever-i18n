@@ -11,6 +11,34 @@ use fluent_syntax::ast;
 use fluent_syntax::parser as fluent_parser;
 use fluent_syntax::unicode::unescape_unicode_to_string;
 
+/// Wire tags shared with `compiler/src/lower_ast.clvr` (verified by cross-language parity test).
+pub(crate) mod ast_wire_tags {
+    pub(crate) const INLINE_STRING_LITERAL: u8 = 0;
+    pub(crate) const INLINE_NUMBER_LITERAL: u8 = 1;
+    pub(crate) const INLINE_VARIABLE_REF: u8 = 2;
+    pub(crate) const INLINE_TERM_REF: u8 = 3;
+    pub(crate) const INLINE_MESSAGE_REF: u8 = 4;
+    pub(crate) const INLINE_FUNCTION_REF: u8 = 5;
+    pub(crate) const INLINE_PLACEABLE: u8 = 6;
+
+    pub(crate) const EXPR_INLINE: u8 = 0;
+    pub(crate) const EXPR_SELECT: u8 = 1;
+
+    pub(crate) const VARIANT_KEY_IDENTIFIER: u8 = 0;
+    pub(crate) const VARIANT_KEY_NUMBER_LITERAL: u8 = 1;
+
+    pub(crate) const PATTERN_ELEM_TEXT: u8 = 0;
+    pub(crate) const PATTERN_ELEM_PLACEABLE: u8 = 1;
+
+    pub(crate) const ERROR_KIND_OTHER: u8 = 0;
+    pub(crate) const ERROR_KIND_DUPLICATED_NAMED_ARG: u8 = 1;
+    pub(crate) const ERROR_KIND_EXPECTED_LITERAL: u8 = 2;
+    pub(crate) const ERROR_KIND_POSITIONAL_FOLLOWS_NAMED: u8 = 3;
+
+    pub(crate) const ENTRY_MESSAGE: u8 = 0;
+    pub(crate) const ENTRY_TERM: u8 = 1;
+}
+
 /// Borrowed `.ftl` slice handed to `fluent-syntax`.
 ///
 /// On a malformed `\u`/`\U` escape the parser slices one byte past the last hex digit, which
@@ -121,17 +149,17 @@ fn write_inline_expr(
 ) {
     match expression {
         ast::InlineExpression::StringLiteral { value } => {
-            write_u8(output, 0);
+            write_u8(output, ast_wire_tags::INLINE_STRING_LITERAL);
             write_slice(output, source, value);
             let unescaped = unescape_unicode_to_string(value);
             write_str(output, &unescaped);
         }
         ast::InlineExpression::NumberLiteral { value } => {
-            write_u8(output, 1);
+            write_u8(output, ast_wire_tags::INLINE_NUMBER_LITERAL);
             write_slice(output, source, value);
         }
         ast::InlineExpression::VariableReference { id } => {
-            write_u8(output, 2);
+            write_u8(output, ast_wire_tags::INLINE_VARIABLE_REF);
             write_slice(output, source, &id.name);
         }
         ast::InlineExpression::TermReference {
@@ -139,7 +167,7 @@ fn write_inline_expr(
             attribute,
             arguments,
         } => {
-            write_u8(output, 3);
+            write_u8(output, ast_wire_tags::INLINE_TERM_REF);
             write_slice(output, source, &id.name);
             write_bool(output, attribute.is_some());
             if let Some(attribute) = attribute {
@@ -151,7 +179,7 @@ fn write_inline_expr(
             }
         }
         ast::InlineExpression::MessageReference { id, attribute } => {
-            write_u8(output, 4);
+            write_u8(output, ast_wire_tags::INLINE_MESSAGE_REF);
             write_slice(output, source, &id.name);
             write_bool(output, attribute.is_some());
             if let Some(attribute) = attribute {
@@ -159,12 +187,12 @@ fn write_inline_expr(
             }
         }
         ast::InlineExpression::FunctionReference { id, arguments } => {
-            write_u8(output, 5);
+            write_u8(output, ast_wire_tags::INLINE_FUNCTION_REF);
             write_slice(output, source, &id.name);
             write_call_args(output, source, arguments);
         }
         ast::InlineExpression::Placeable { expression } => {
-            write_u8(output, 6);
+            write_u8(output, ast_wire_tags::INLINE_PLACEABLE);
             write_expr(output, source, expression);
         }
     }
@@ -173,11 +201,11 @@ fn write_inline_expr(
 fn write_expr(output: &mut Vec<u8>, source: &str, expression: &ast::Expression<FtlSlice>) {
     match expression {
         ast::Expression::Inline(inline) => {
-            write_u8(output, 0);
+            write_u8(output, ast_wire_tags::EXPR_INLINE);
             write_inline_expr(output, source, inline);
         }
         ast::Expression::Select { selector, variants } => {
-            write_u8(output, 1);
+            write_u8(output, ast_wire_tags::EXPR_SELECT);
             write_inline_expr(output, source, selector);
             write_u32(
                 output,
@@ -186,11 +214,11 @@ fn write_expr(output: &mut Vec<u8>, source: &str, expression: &ast::Expression<F
             for variant in variants {
                 match &variant.key {
                     ast::VariantKey::Identifier { name } => {
-                        write_u8(output, 0);
+                        write_u8(output, ast_wire_tags::VARIANT_KEY_IDENTIFIER);
                         write_slice(output, source, name);
                     }
                     ast::VariantKey::NumberLiteral { value } => {
-                        write_u8(output, 1);
+                        write_u8(output, ast_wire_tags::VARIANT_KEY_NUMBER_LITERAL);
                         write_slice(output, source, value);
                     }
                 }
@@ -209,11 +237,11 @@ fn write_pattern(output: &mut Vec<u8>, source: &str, pattern: &ast::Pattern<FtlS
     for element in &pattern.elements {
         match element {
             ast::PatternElement::TextElement { value } => {
-                write_u8(output, 0);
+                write_u8(output, ast_wire_tags::PATTERN_ELEM_TEXT);
                 write_slice(output, source, value);
             }
             ast::PatternElement::Placeable { expression } => {
-                write_u8(output, 1);
+                write_u8(output, ast_wire_tags::PATTERN_ELEM_PLACEABLE);
                 write_expr(output, source, expression);
             }
         }
@@ -252,16 +280,29 @@ pub(crate) fn encode_ast_file(output: &mut Vec<u8>, source: &str, file: Option<&
     );
     for error in &errors {
         let (kind, duplicate_name): (u8, &str) = match &error.kind {
-            fluent_parser::ErrorKind::DuplicatedNamedArgument(name) => (1, name.as_str()),
-            fluent_parser::ErrorKind::ExpectedLiteral => (2, ""),
-            fluent_parser::ErrorKind::PositionalArgumentFollowsNamed => (3, ""),
-            _ => (0, ""),
+            fluent_parser::ErrorKind::DuplicatedNamedArgument(name) => (
+                ast_wire_tags::ERROR_KIND_DUPLICATED_NAMED_ARG,
+                name.as_str(),
+            ),
+            fluent_parser::ErrorKind::ExpectedLiteral => {
+                (ast_wire_tags::ERROR_KIND_EXPECTED_LITERAL, "")
+            }
+            fluent_parser::ErrorKind::PositionalArgumentFollowsNamed => {
+                (ast_wire_tags::ERROR_KIND_POSITIONAL_FOLLOWS_NAMED, "")
+            }
+            _ => (ast_wire_tags::ERROR_KIND_OTHER, ""),
         };
         write_u8(output, kind);
         write_str(output, duplicate_name);
         write_str(output, &error.kind.to_string());
-        write_u64(output, error.pos.start as u64);
-        write_u64(output, error.pos.end as u64);
+        write_u64(
+            output,
+            u64::try_from(error.pos.start).expect("error start offset fits u64"),
+        );
+        write_u64(
+            output,
+            u64::try_from(error.pos.end).expect("error end offset fits u64"),
+        );
     }
 
     let entry_count = resource
@@ -276,7 +317,7 @@ pub(crate) fn encode_ast_file(output: &mut Vec<u8>, source: &str, file: Option<&
     for entry in &resource.body {
         match entry {
             ast::Entry::Message(message) => {
-                write_u8(output, 0);
+                write_u8(output, ast_wire_tags::ENTRY_MESSAGE);
                 write_slice(output, source, &message.id.name);
                 let comment_lines: &[FtlSlice] = message
                     .comment
@@ -297,7 +338,7 @@ pub(crate) fn encode_ast_file(output: &mut Vec<u8>, source: &str, file: Option<&
                 write_attributes(output, source, &message.attributes);
             }
             ast::Entry::Term(term) => {
-                write_u8(output, 1);
+                write_u8(output, ast_wire_tags::ENTRY_TERM);
                 write_slice(output, source, &term.id.name);
                 write_pattern(output, source, &term.value);
                 write_attributes(output, source, &term.attributes);

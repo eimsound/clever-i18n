@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -295,7 +295,7 @@ pub fn discover_locale_files(
 
         if directory_exists {
             let mut files = Vec::new();
-            if let Err(error) = collect_ftl_files_recursive(&directory_path, &mut files) {
+            if let Err(error) = collect_ftl_files(&directory_path, &mut files) {
                 diagnostics.push(
                     Diagnostic::error(
                         DiagCode::E1005,
@@ -356,7 +356,18 @@ pub fn discover_locale_files(
     Ok(discovered)
 }
 
-fn collect_ftl_files_recursive(directory: &Path, output: &mut Vec<PathBuf>) -> std::io::Result<()> {
+fn collect_ftl_files(directory: &Path, output: &mut Vec<PathBuf>) -> std::io::Result<()> {
+    let canonical_root = fs::canonicalize(directory)?;
+    let mut visited_directories = HashSet::new();
+    visited_directories.insert(canonical_root);
+    collect_ftl_files_recursive(directory, &mut visited_directories, output)
+}
+
+fn collect_ftl_files_recursive(
+    directory: &Path,
+    visited_directories: &mut HashSet<PathBuf>,
+    output: &mut Vec<PathBuf>,
+) -> std::io::Result<()> {
     let mut entries: Vec<PathBuf> = Vec::new();
     for entry in fs::read_dir(directory)? {
         let entry = entry?;
@@ -365,9 +376,33 @@ fn collect_ftl_files_recursive(directory: &Path, output: &mut Vec<PathBuf>) -> s
     entries.sort();
 
     for path in entries {
-        if path.is_dir() {
-            collect_ftl_files_recursive(&path, output)?;
-        } else if path.is_file()
+        let link_metadata = fs::symlink_metadata(&path)?;
+        let target_metadata = if link_metadata.file_type().is_symlink() {
+            fs::metadata(&path).map_err(|error| {
+                std::io::Error::new(
+                    error.kind(),
+                    format!("invalid symlink `{}`: {error}", path.display()),
+                )
+            })?
+        } else {
+            link_metadata
+        };
+
+        if target_metadata.is_dir() {
+            let canonical_directory = fs::canonicalize(&path).map_err(|error| {
+                std::io::Error::new(
+                    error.kind(),
+                    format!("failed to resolve directory `{}`: {error}", path.display()),
+                )
+            })?;
+            if !visited_directories.insert(canonical_directory) {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    format!("symlink cycle detected at `{}`", path.display()),
+                ));
+            }
+            collect_ftl_files_recursive(&path, visited_directories, output)?;
+        } else if target_metadata.is_file()
             && path.extension().and_then(|extension| extension.to_str()) == Some("ftl")
         {
             output.push(path);
@@ -732,5 +767,67 @@ output = "{}"
         let loaded_absolute =
             load_project_sources(&absolute_config_path).expect("abs project should load");
         assert_eq!(loaded_absolute.output_path(), absolute_output);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_symlink_cycle_and_dangling_symlink_with_e1005() {
+        use std::os::unix::fs::symlink;
+
+        // 1. Directory symlink cycle inside `<locales_dir>/<locale>/`
+        let cycle_directory = TempDir::new("symlink_cycle");
+        let cycle_config = cycle_directory.write(
+            "clever-i18n.toml",
+            r#"
+[i18n]
+default_locale = "en"
+locales = ["en"]
+locales_dir = "locales"
+"#,
+        );
+        cycle_directory.write("locales/en/sub/main.ftl", "hi = Hi\n");
+        let locale_root = cycle_directory.path().join("locales/en");
+        symlink(&locale_root, locale_root.join("sub/loop"))
+            .expect("should create directory symlink cycle");
+
+        let cycle_error = load_project_sources(&cycle_config)
+            .expect_err("directory symlink cycle must fail cleanly with E1005");
+        let cycle_diagnostics: Vec<_> = cycle_error.errors().collect();
+        assert_eq!(cycle_diagnostics.len(), 1);
+        assert_eq!(cycle_diagnostics[0].code, DiagCode::E1005);
+        assert!(
+            cycle_diagnostics[0].message.contains("symlink cycle"),
+            "unexpected diagnostic message: {}",
+            cycle_diagnostics[0].message
+        );
+
+        // 2. Dangling symlink inside `<locales_dir>/<locale>/`
+        let dangling_directory = TempDir::new("dangling_symlink");
+        let dangling_config = dangling_directory.write(
+            "clever-i18n.toml",
+            r#"
+[i18n]
+default_locale = "en"
+locales = ["en"]
+locales_dir = "locales"
+"#,
+        );
+        dangling_directory.write("locales/en/main.ftl", "hi = Hi\n");
+        symlink(
+            dangling_directory.path().join("locales/en/does_not_exist.ftl"),
+            dangling_directory.path().join("locales/en/broken.ftl"),
+        )
+        .expect("should create dangling symlink");
+
+        let dangling_error = load_project_sources(&dangling_config)
+            .expect_err("dangling symlink must fail cleanly with E1005");
+        let dangling_diagnostics: Vec<_> = dangling_error.errors().collect();
+        assert_eq!(dangling_diagnostics.len(), 1);
+        assert_eq!(dangling_diagnostics[0].code, DiagCode::E1005);
+        assert!(
+            dangling_diagnostics[0].message.contains("invalid symlink"),
+            "unexpected diagnostic message: {}",
+            dangling_diagnostics[0].message
+        );
     }
 }

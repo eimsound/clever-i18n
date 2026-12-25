@@ -2698,3 +2698,216 @@ fun main(io: Io): U8 {{
     package.write("tests/msgcalls.clvr", &test_source);
     run_all_clever_checks(&package);
 }
+
+#[test]
+fn exact_plural_i64_min_emits_safe_expression_and_runs() {
+    let package = TempPkg::new("i64_min_exact_plural");
+    write_clever_toml(
+        &package,
+        "demo.i64min",
+        "i64min",
+        "tests/i64min_test.clvr",
+    );
+
+    let config_path = package.write(
+        "clever-i18n.toml",
+        r#"
+[i18n]
+default_locale = "en"
+locales = ["en"]
+locales_dir = "locales"
+use_isolating = false
+
+[codegen]
+package = "demo.i64min"
+output = "src/i18n.clvr"
+"#,
+    );
+
+    package.write(
+        "locales/en/main.ftl",
+        r#"
+# @param amount: I64
+exact-min = { $amount ->
+    [-9223372036854775808] Minimum I64
+    [0] Zero
+    [one] One
+   *[other] Other { $amount }
+}
+"#,
+    );
+
+    let generated = generate_project(&config_path).expect("I64::MIN exact plural project should compile");
+    assert!(
+        generated.code.contains("(-9223372036854775807i64 -% 1i64)"),
+        "expected safe I64::MIN expression in generated code:\n{}",
+        generated.code
+    );
+    assert!(
+        !generated.code.contains("-9223372036854775808i64"),
+        "must not emit raw -9223372036854775808i64 literal:\n{}",
+        generated.code
+    );
+    write_generated_file(&generated.output_path, &generated.code);
+
+    let test_source = format!(
+        r#"import i18n.*
+import demo.i64min.*
+
+{CLEVER_ASSERT_HELPERS}
+fun main(io: Io): U8 {{
+  val minimumI64: I64 = -9223372036854775807i64 -% 1i64
+  if (!assertEqStr(io.out, AppLocale.En.exactMin(minimumI64), "Minimum I64", b"FAIL min")) {{
+    return 1u8
+  }}
+  if (!assertEqStr(io.out, AppLocale.En.exactMin(0i64), "Zero", b"FAIL zero")) {{
+    return 2u8
+  }}
+  if (!assertEqStr(io.out, AppLocale.En.exactMin(1i64), "One", b"FAIL one")) {{
+    return 3u8
+  }}
+  if (!assertEqStr(io.out, AppLocale.En.exactMin(-42i64), "Other -42", b"FAIL -42")) {{
+    return 4u8
+  }}
+  io.out.println(b"ok i64min")
+  0u8
+}}
+"#
+    );
+    package.write("tests/i64min_test.clvr", &test_source);
+    run_all_clever_checks(&package);
+}
+
+#[test]
+fn portuguese_pt_pt_vs_pt_br_cardinal_plurals_compile_and_run() {
+    let package = TempPkg::new("pt_pt_vs_pt_br");
+    write_clever_toml(&package, "demo.pt", "pt_plurals", "tests/pt_test.clvr");
+
+    let config_path = package.write(
+        "clever-i18n.toml",
+        r#"
+[i18n]
+default_locale = "pt-BR"
+locales = ["pt-BR", "pt-PT", "pt"]
+locales_dir = "locales"
+use_isolating = false
+
+[codegen]
+package = "demo.pt"
+output = "src/i18n.clvr"
+"#,
+    );
+
+    let ftl = r#"
+items = { $count ->
+    [one] { $count } item
+    [many] { $count } de itens
+   *[other] { $count } itens
+}
+
+# @param amount: Decimal
+decimal-items = { $amount ->
+    [one] { NUMBER($amount) } unidade
+    [many] { NUMBER($amount) } de unidades
+   *[other] { NUMBER($amount) } unidades
+}
+
+const-zero = { 0 ->
+    [one] singular
+   *[other] plural
+}
+"#;
+    package.write("locales/pt-BR/main.ftl", ftl);
+    package.write("locales/pt-PT/main.ftl", ftl);
+    package.write("locales/pt/main.ftl", ftl);
+
+    let generated = generate_project(&config_path).expect("pt-PT/pt-BR project should compile");
+    assert!(
+        generated.code.contains("cardinalPt("),
+        "expected cardinalPt in generated code:\n{}",
+        generated.code
+    );
+    assert!(
+        generated.code.contains("cardinalPtPt("),
+        "expected cardinalPtPt in generated code:\n{}",
+        generated.code
+    );
+    write_generated_file(&generated.output_path, &generated.code);
+
+    let test_source = format!(
+        r#"import i18n.*
+import demo.pt.*
+
+{CLEVER_ASSERT_HELPERS}
+fun main(io: Io): U8 {{
+  val formatter = basicFormatter()
+  val ptBr = AppLocale.PtBr
+  val ptPt = AppLocale.PtPt
+  val pt = AppLocale.Pt
+
+  // 0: `one` in pt-BR/pt, `other` in pt-PT
+  if (!assertEqStr(io.out, ptBr.items(0i64), "0 item", b"FAIL pt-BR 0")) {{ return 1u8 }}
+  if (!assertEqStr(io.out, pt.items(0i64), "0 item", b"FAIL pt 0")) {{ return 2u8 }}
+  if (!assertEqStr(io.out, ptPt.items(0i64), "0 itens", b"FAIL pt-PT 0")) {{ return 3u8 }}
+
+  // 1: `one` in all three
+  if (!assertEqStr(io.out, ptBr.items(1i64), "1 item", b"FAIL pt-BR 1")) {{ return 4u8 }}
+  if (!assertEqStr(io.out, ptPt.items(1i64), "1 item", b"FAIL pt-PT 1")) {{ return 5u8 }}
+
+  // 1.0 (v=1): `one` in pt-BR, `other` in pt-PT
+  val onePointZero = decimalValue(false, 1u64, 0u64, 1u8)
+  if (
+    !assertEqStr(
+      io.out,
+      ptBr.decimalItems(formatter, onePointZero),
+      "1.0 unidade",
+      b"FAIL pt-BR 1.0"
+    )
+  ) {{
+    return 6u8
+  }}
+  if (
+    !assertEqStr(
+      io.out,
+      ptPt.decimalItems(formatter, onePointZero),
+      "1.0 unidades",
+      b"FAIL pt-PT 1.0"
+    )
+  ) {{
+    return 7u8
+  }}
+
+  // 1_000_000: `many` in both pt-BR and pt-PT
+  if (
+    !assertEqStr(
+      io.out,
+      ptBr.items(1_000_000i64),
+      "1000000 de itens",
+      b"FAIL pt-BR 1M"
+    )
+  ) {{
+    return 8u8
+  }}
+  if (
+    !assertEqStr(
+      io.out,
+      ptPt.items(1_000_000i64),
+      "1000000 de itens",
+      b"FAIL pt-PT 1M"
+    )
+  ) {{
+    return 9u8
+  }}
+
+  // Compile-time constant select on 0
+  if (!assertEqStr(io.out, ptBr.constZero(), "singular", b"FAIL pt-BR constZero")) {{ return 10u8 }}
+  if (!assertEqStr(io.out, ptPt.constZero(), "plural", b"FAIL pt-PT constZero")) {{ return 11u8 }}
+
+  io.out.println(b"ok pt plurals")
+  0u8
+}}
+"#
+    );
+    package.write("tests/pt_test.clvr", &test_source);
+    run_all_clever_checks(&package);
+}

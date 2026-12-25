@@ -37,6 +37,82 @@ pub(crate) mod raw {
 /// Must match `WIRE_PROTOCOL_VERSION` in `compiler/src/wire.clvr`.
 const WIRE_PROTOCOL_VERSION: u8 = 2;
 
+/// Wire tags shared with `compiler/src/api.clvr` and `compiler/src/project.clvr`
+/// (verified by `wire_protocol_ssot_parity_with_clever_sources`).
+mod wire_tags {
+    pub(super) const MISSING_KEY_POLICY_ERROR: u8 = 0;
+    pub(super) const MISSING_KEY_POLICY_FALLBACK: u8 = 1;
+
+    pub(super) const INIT_STARTER_OK: u8 = 0;
+    pub(super) const INIT_STARTER_INVALID_LOCALE: u8 = 1;
+    pub(super) const INIT_STARTER_INVALID_PACKAGE: u8 = 2;
+
+    pub(super) const NUMBER_VALUE_INT: u8 = 0;
+    pub(super) const NUMBER_VALUE_DECIMAL: u8 = 1;
+
+    pub(super) const RAW_LITERAL_STR: u8 = 0;
+    pub(super) const RAW_LITERAL_NUM: u8 = 1;
+
+    pub(super) const RAW_FUNC_ARG_VAR_REF: u8 = 0;
+    pub(super) const RAW_FUNC_ARG_NUMBER_LITERAL: u8 = 1;
+
+    pub(super) const RAW_VARIANT_KEY_IDENTIFIER: u8 = 0;
+    pub(super) const RAW_VARIANT_KEY_NUMBER: u8 = 1;
+
+    pub(super) const RAW_SELECTOR_VAR_REF: u8 = 0;
+    pub(super) const RAW_SELECTOR_STRING_LITERAL: u8 = 1;
+    pub(super) const RAW_SELECTOR_NUMBER_LITERAL: u8 = 2;
+    pub(super) const RAW_SELECTOR_TERM_ATTR: u8 = 3;
+    pub(super) const RAW_SELECTOR_NUMBER_CALL: u8 = 4;
+
+    pub(super) const RAW_EXPR_STRING_LITERAL: u8 = 0;
+    pub(super) const RAW_EXPR_NUMBER_LITERAL: u8 = 1;
+    pub(super) const RAW_EXPR_VAR_REF: u8 = 2;
+    pub(super) const RAW_EXPR_TERM_REF: u8 = 3;
+    pub(super) const RAW_EXPR_MESSAGE_REF: u8 = 4;
+    pub(super) const RAW_EXPR_FUNCTION_CALL: u8 = 5;
+    pub(super) const RAW_EXPR_SELECT: u8 = 6;
+
+    pub(super) const RAW_PATTERN_ELEM_TEXT: u8 = 0;
+    pub(super) const RAW_PATTERN_ELEM_PLACEABLE: u8 = 1;
+
+    pub(super) const PARAM_TYPE_ANN_STRING: u8 = 0;
+    pub(super) const PARAM_TYPE_ANN_I64: u8 = 1;
+    pub(super) const PARAM_TYPE_ANN_U64: u8 = 2;
+    pub(super) const PARAM_TYPE_ANN_DECIMAL: u8 = 3;
+    pub(super) const PARAM_TYPE_ANN_DATETIME: u8 = 4;
+    pub(super) const PARAM_TYPE_ANN_ENUM: u8 = 5;
+
+    pub(super) const PARAM_TYPE_STRING: u8 = 0;
+    pub(super) const PARAM_TYPE_I64: u8 = 1;
+    pub(super) const PARAM_TYPE_U64: u8 = 2;
+    pub(super) const PARAM_TYPE_DECIMAL: u8 = 3;
+    pub(super) const PARAM_TYPE_DATETIME: u8 = 4;
+    pub(super) const PARAM_TYPE_ENUM: u8 = 5;
+
+    pub(super) const EXACT_PLURAL_I64: u8 = 0;
+    pub(super) const EXACT_PLURAL_U64: u8 = 1;
+    pub(super) const EXACT_PLURAL_DECIMAL: u8 = 2;
+
+    pub(super) const VALIDATED_SELECT_PLURAL: u8 = 0;
+    pub(super) const VALIDATED_SELECT_ENUM: u8 = 1;
+    pub(super) const VALIDATED_SELECT_STRING_MATCH: u8 = 2;
+    pub(super) const VALIDATED_SELECT_ENUM_TAG: u8 = 3;
+
+    pub(super) const VALIDATED_ELEM_TEXT: u8 = 0;
+    pub(super) const VALIDATED_ELEM_VAR_REF: u8 = 1;
+    pub(super) const VALIDATED_ELEM_SELECT: u8 = 2;
+    pub(super) const VALIDATED_ELEM_FORMAT_NUMBER: u8 = 3;
+    pub(super) const VALIDATED_ELEM_FORMAT_DATETIME: u8 = 4;
+    pub(super) const VALIDATED_ELEM_MESSAGE_CALL: u8 = 5;
+
+    pub(super) const VALIDATED_NUM_ARG_PARAM: u8 = 0;
+    pub(super) const VALIDATED_NUM_ARG_LITERAL: u8 = 1;
+
+    pub(super) const VALIDATED_PATTERN_STATIC: u8 = 0;
+    pub(super) const VALIDATED_PATTERN_COMPOUND: u8 = 1;
+}
+
 static CLEVER_LOCK: Mutex<()> = Mutex::new(());
 
 type CleverWireFn = unsafe extern "C" fn(*const u8, u64, *mut *mut raw::ClvBlock) -> u32;
@@ -57,7 +133,15 @@ impl Deref for CleverBytes {
         unsafe {
             let length = usize::try_from(raw::clv_bytes_len(self.block))
                 .expect("Clever wire output length overflow");
-            std::slice::from_raw_parts(raw::clv_bytes_data(self.block), length)
+            if length == 0 {
+                return &[];
+            }
+            let data = raw::clv_bytes_data(self.block);
+            assert!(
+                !data.is_null(),
+                "Clever wire output data pointer is null for non-empty length {length}"
+            );
+            std::slice::from_raw_parts(data, length)
         }
     }
 }
@@ -73,12 +157,17 @@ fn call_clever(function: CleverWireFn, input: &[u8]) -> CleverBytes {
     let guard = CLEVER_LOCK
         .lock()
         .unwrap_or_else(|poison_error| poison_error.into_inner());
+    let input_length = u64::try_from(input.len()).expect("wire input length fits u64");
     let mut block = std::ptr::null_mut();
-    let status = unsafe { function(input.as_ptr(), input.len() as u64, &mut block) };
+    let status = unsafe { function(input.as_ptr(), input_length, &mut block) };
     if status != 0 {
         unsafe { raw::clv_reset() };
         panic!("Clever compiler trapped with status {status}");
     }
+    assert!(
+        !block.is_null(),
+        "Clever compiler returned status 0 with a null output block"
+    );
     CleverBytes {
         block,
         _guard: guard,
@@ -104,6 +193,15 @@ impl<'a> WireReader<'a> {
         reader
     }
 
+    fn expect_end(&self) {
+        assert_eq!(
+            self.position,
+            self.buffer.len(),
+            "Clever wire payload has {} trailing unread byte(s)",
+            self.buffer.len().saturating_sub(self.position)
+        );
+    }
+
     fn read_u8(&mut self) -> u8 {
         let byte = self.buffer[self.position];
         self.position += 1;
@@ -119,7 +217,11 @@ impl<'a> WireReader<'a> {
     }
 
     fn read_bool(&mut self) -> bool {
-        self.read_u8() != 0
+        match self.read_u8() {
+            0 => false,
+            1 => true,
+            other => panic!("invalid wire bool byte {other}"),
+        }
     }
 
     fn read_u32(&mut self) -> u32 {
@@ -130,12 +232,20 @@ impl<'a> WireReader<'a> {
         u32::from_le_bytes(bytes)
     }
 
+    fn read_u32_as_usize(&mut self) -> usize {
+        usize::try_from(self.read_u32()).expect("wire u32 length fits usize")
+    }
+
     fn read_u64(&mut self) -> u64 {
         let bytes: [u8; 8] = self.buffer[self.position..self.position + 8]
             .try_into()
             .expect("wire u64 truncated");
         self.position += 8;
         u64::from_le_bytes(bytes)
+    }
+
+    fn read_u64_as_usize(&mut self) -> usize {
+        usize::try_from(self.read_u64()).expect("wire u64 length fits usize")
     }
 
     fn read_i64(&mut self) -> i64 {
@@ -147,7 +257,7 @@ impl<'a> WireReader<'a> {
     }
 
     fn read_str_ref(&mut self) -> &'a str {
-        let length = self.read_u32() as usize;
+        let length = self.read_u32_as_usize();
         let slice = &self.buffer[self.position..self.position + length];
         self.position += length;
         std::str::from_utf8(slice).expect("Clever wire string must be valid UTF-8")
@@ -174,7 +284,7 @@ impl<'a> WireReader<'a> {
     }
 
     fn read_str_list(&mut self) -> Vec<String> {
-        let count = self.read_u32() as usize;
+        let count = self.read_u32_as_usize();
         let mut output = Vec::with_capacity(count);
         for _ in 0..count {
             output.push(self.read_str());
@@ -184,10 +294,10 @@ impl<'a> WireReader<'a> {
 
     fn read_span(&mut self) -> SourceSpan {
         SourceSpan {
-            start: self.read_u64() as usize,
-            end: self.read_u64() as usize,
-            line: self.read_u64() as usize,
-            column: self.read_u64() as usize,
+            start: self.read_u64_as_usize(),
+            end: self.read_u64_as_usize(),
+            line: self.read_u64_as_usize(),
+            column: self.read_u64_as_usize(),
         }
     }
 
@@ -225,7 +335,7 @@ impl<'a> WireReader<'a> {
     }
 
     fn read_diagnostics(&mut self) -> Diagnostics {
-        let count = self.read_u32() as usize;
+        let count = self.read_u32_as_usize();
         let mut diagnostics = Diagnostics::new();
         for _ in 0..count {
             let code = self.read_diag_code();
@@ -284,8 +394,8 @@ impl<'a> WireReader<'a> {
 
     fn read_number_value(&mut self) -> NumberValue {
         match self.read_u8() {
-            0 => NumberValue::Int(self.read_i64()),
-            1 => NumberValue::Decimal {
+            wire_tags::NUMBER_VALUE_INT => NumberValue::Int(self.read_i64()),
+            wire_tags::NUMBER_VALUE_DECIMAL => NumberValue::Decimal {
                 negative: self.read_bool(),
                 integer_part: self.read_u64(),
                 fractional_digits: self.read_u64(),
@@ -297,12 +407,12 @@ impl<'a> WireReader<'a> {
 
     fn read_raw_literal(&mut self) -> RawLiteral {
         match self.read_u8() {
-            0 => {
+            wire_tags::RAW_LITERAL_STR => {
                 let text = self.read_str();
                 let span = self.read_span();
                 RawLiteral::String(text, span)
             }
-            1 => {
+            wire_tags::RAW_LITERAL_NUM => {
                 let raw = self.read_str();
                 let value = self.read_number_value();
                 let span = self.read_span();
@@ -313,7 +423,7 @@ impl<'a> WireReader<'a> {
     }
 
     fn read_raw_named_args(&mut self) -> Vec<RawNamedArg> {
-        let count = self.read_u32() as usize;
+        let count = self.read_u32_as_usize();
         let mut output = Vec::with_capacity(count);
         for _ in 0..count {
             let name = self.read_str();
@@ -326,11 +436,11 @@ impl<'a> WireReader<'a> {
 
     fn read_raw_func_arg(&mut self) -> RawFunctionArg {
         match self.read_u8() {
-            0 => RawFunctionArg::VarRef {
+            wire_tags::RAW_FUNC_ARG_VAR_REF => RawFunctionArg::VarRef {
                 name: self.read_str(),
                 span: self.read_span(),
             },
-            1 => RawFunctionArg::NumberLiteral {
+            wire_tags::RAW_FUNC_ARG_NUMBER_LITERAL => RawFunctionArg::NumberLiteral {
                 raw: self.read_str(),
                 value: self.read_number_value(),
                 span: self.read_span(),
@@ -341,8 +451,8 @@ impl<'a> WireReader<'a> {
 
     fn read_raw_variant_key(&mut self) -> RawVariantKey {
         match self.read_u8() {
-            0 => RawVariantKey::Identifier(self.read_str()),
-            1 => RawVariantKey::Number {
+            wire_tags::RAW_VARIANT_KEY_IDENTIFIER => RawVariantKey::Identifier(self.read_str()),
+            wire_tags::RAW_VARIANT_KEY_NUMBER => RawVariantKey::Number {
                 raw: self.read_str(),
                 value: self.read_number_value(),
             },
@@ -352,23 +462,25 @@ impl<'a> WireReader<'a> {
 
     fn read_raw_select_selector(&mut self) -> RawSelectSelector {
         match self.read_u8() {
-            0 => RawSelectSelector::VarRef {
+            wire_tags::RAW_SELECTOR_VAR_REF => RawSelectSelector::VarRef {
                 name: self.read_str(),
                 span: self.read_span(),
             },
-            1 => RawSelectSelector::StringLiteral(self.read_str(), self.read_span()),
-            2 => RawSelectSelector::NumberLiteral {
+            wire_tags::RAW_SELECTOR_STRING_LITERAL => {
+                RawSelectSelector::StringLiteral(self.read_str(), self.read_span())
+            }
+            wire_tags::RAW_SELECTOR_NUMBER_LITERAL => RawSelectSelector::NumberLiteral {
                 raw: self.read_str(),
                 value: self.read_number_value(),
                 span: self.read_span(),
             },
-            3 => RawSelectSelector::TermAttr {
+            wire_tags::RAW_SELECTOR_TERM_ATTR => RawSelectSelector::TermAttr {
                 name: self.read_str(),
                 attribute: self.read_str(),
                 arguments: self.read_raw_named_args(),
                 span: self.read_span(),
             },
-            4 => RawSelectSelector::NumberCall {
+            wire_tags::RAW_SELECTOR_NUMBER_CALL => RawSelectSelector::NumberCall {
                 argument: self.read_raw_func_arg(),
                 options: self.read_raw_named_args(),
                 span: self.read_span(),
@@ -379,28 +491,30 @@ impl<'a> WireReader<'a> {
 
     fn read_raw_expr(&mut self) -> RawExpr {
         match self.read_u8() {
-            0 => RawExpr::StringLiteral(self.read_str(), self.read_span()),
-            1 => RawExpr::NumberLiteral {
+            wire_tags::RAW_EXPR_STRING_LITERAL => {
+                RawExpr::StringLiteral(self.read_str(), self.read_span())
+            }
+            wire_tags::RAW_EXPR_NUMBER_LITERAL => RawExpr::NumberLiteral {
                 raw: self.read_str(),
                 value: self.read_number_value(),
                 span: self.read_span(),
             },
-            2 => RawExpr::VarRef {
+            wire_tags::RAW_EXPR_VAR_REF => RawExpr::VarRef {
                 name: self.read_str(),
                 span: self.read_span(),
             },
-            3 => RawExpr::TermRef {
+            wire_tags::RAW_EXPR_TERM_REF => RawExpr::TermRef {
                 name: self.read_str(),
                 attribute: self.read_opt_str(),
                 arguments: self.read_raw_named_args(),
                 span: self.read_span(),
             },
-            4 => RawExpr::MessageRef {
+            wire_tags::RAW_EXPR_MESSAGE_REF => RawExpr::MessageRef {
                 name: self.read_str(),
                 attribute: self.read_opt_str(),
                 span: self.read_span(),
             },
-            5 => {
+            wire_tags::RAW_EXPR_FUNCTION_CALL => {
                 let function = match self.read_u8() {
                     0 => BuiltinFunction::Number,
                     1 => BuiltinFunction::DateTime,
@@ -416,9 +530,9 @@ impl<'a> WireReader<'a> {
                     span,
                 }
             }
-            6 => {
+            wire_tags::RAW_EXPR_SELECT => {
                 let selector = Box::new(self.read_raw_select_selector());
-                let variant_count = self.read_u32() as usize;
+                let variant_count = self.read_u32_as_usize();
                 let mut variants = Vec::with_capacity(variant_count);
                 for _ in 0..variant_count {
                     let key = self.read_raw_variant_key();
@@ -444,16 +558,16 @@ impl<'a> WireReader<'a> {
     }
 
     fn read_raw_pattern(&mut self) -> RawPattern {
-        let count = self.read_u32() as usize;
+        let count = self.read_u32_as_usize();
         let mut elements = Vec::with_capacity(count);
         for _ in 0..count {
             match self.read_u8() {
-                0 => {
+                wire_tags::RAW_PATTERN_ELEM_TEXT => {
                     let text = self.read_str();
                     let span = self.read_span();
                     elements.push(RawPatternElement::Text(text, span));
                 }
-                1 => {
+                wire_tags::RAW_PATTERN_ELEM_PLACEABLE => {
                     let expression = self.read_raw_expr();
                     let span = self.read_span();
                     elements.push(RawPatternElement::Placeable(expression, span));
@@ -466,24 +580,24 @@ impl<'a> WireReader<'a> {
     }
 
     fn read_message_annotations(&mut self) -> MessageAnnotations {
-        let parameter_count = self.read_u32() as usize;
+        let parameter_count = self.read_u32_as_usize();
         let mut parameters = BTreeMap::new();
         for _ in 0..parameter_count {
             let name = self.read_str();
             let annotation_type = match self.read_u8() {
-                0 => ParamTypeAnnotation::String,
-                1 => ParamTypeAnnotation::I64,
-                2 => ParamTypeAnnotation::U64,
-                3 => ParamTypeAnnotation::Decimal,
-                4 => ParamTypeAnnotation::DateTime,
-                5 => ParamTypeAnnotation::Enum(self.read_str_list()),
+                wire_tags::PARAM_TYPE_ANN_STRING => ParamTypeAnnotation::String,
+                wire_tags::PARAM_TYPE_ANN_I64 => ParamTypeAnnotation::I64,
+                wire_tags::PARAM_TYPE_ANN_U64 => ParamTypeAnnotation::U64,
+                wire_tags::PARAM_TYPE_ANN_DECIMAL => ParamTypeAnnotation::Decimal,
+                wire_tags::PARAM_TYPE_ANN_DATETIME => ParamTypeAnnotation::DateTime,
+                wire_tags::PARAM_TYPE_ANN_ENUM => ParamTypeAnnotation::Enum(self.read_str_list()),
                 other => panic!("unknown wire ParamTypeAnnotation tag {other}"),
             };
             let span = self.read_span();
             parameters.insert(name, (annotation_type, span));
         }
 
-        let plural_kind_count = self.read_u32() as usize;
+        let plural_kind_count = self.read_u32_as_usize();
         let mut plural_kinds = BTreeMap::new();
         for _ in 0..plural_kind_count {
             let name = self.read_str();
@@ -509,7 +623,7 @@ impl<'a> WireReader<'a> {
 
     fn read_raw_resource(&mut self) -> RawResource {
         let file = self.read_opt_str().map(PathBuf::from);
-        let message_count = self.read_u32() as usize;
+        let message_count = self.read_u32_as_usize();
         let mut messages = Vec::with_capacity(message_count);
         for _ in 0..message_count {
             let id = self.read_str();
@@ -519,7 +633,7 @@ impl<'a> WireReader<'a> {
             } else {
                 None
             };
-            let attribute_count = self.read_u32() as usize;
+            let attribute_count = self.read_u32_as_usize();
             let mut attributes = Vec::with_capacity(attribute_count);
             for _ in 0..attribute_count {
                 let attribute_id = self.read_str();
@@ -541,13 +655,13 @@ impl<'a> WireReader<'a> {
             });
         }
 
-        let term_count = self.read_u32() as usize;
+        let term_count = self.read_u32_as_usize();
         let mut terms = Vec::with_capacity(term_count);
         for _ in 0..term_count {
             let id = self.read_str();
             let span = self.read_span();
             let value = self.read_raw_pattern();
-            let attribute_count = self.read_u32() as usize;
+            let attribute_count = self.read_u32_as_usize();
             let mut attributes = Vec::with_capacity(attribute_count);
             for _ in 0..attribute_count {
                 let attribute_id = self.read_str();
@@ -576,12 +690,12 @@ impl<'a> WireReader<'a> {
 
     fn read_param_type(&mut self) -> ParamType {
         match self.read_u8() {
-            0 => ParamType::String,
-            1 => ParamType::I64,
-            2 => ParamType::U64,
-            3 => ParamType::Decimal,
-            4 => ParamType::DateTime,
-            5 => ParamType::Enum(EnumTypeId(self.read_u64() as usize)),
+            wire_tags::PARAM_TYPE_STRING => ParamType::String,
+            wire_tags::PARAM_TYPE_I64 => ParamType::I64,
+            wire_tags::PARAM_TYPE_U64 => ParamType::U64,
+            wire_tags::PARAM_TYPE_DECIMAL => ParamType::Decimal,
+            wire_tags::PARAM_TYPE_DATETIME => ParamType::DateTime,
+            wire_tags::PARAM_TYPE_ENUM => ParamType::Enum(EnumTypeId(self.read_u64_as_usize())),
             other => panic!("unknown wire ParamType tag {other}"),
         }
     }
@@ -696,9 +810,9 @@ impl<'a> WireReader<'a> {
 
     fn read_exact_plural(&mut self) -> ExactPluralNumber {
         match self.read_u8() {
-            0 => ExactPluralNumber::I64(self.read_i64()),
-            1 => ExactPluralNumber::U64(self.read_u64()),
-            2 => ExactPluralNumber::Decimal {
+            wire_tags::EXACT_PLURAL_I64 => ExactPluralNumber::I64(self.read_i64()),
+            wire_tags::EXACT_PLURAL_U64 => ExactPluralNumber::U64(self.read_u64()),
+            wire_tags::EXACT_PLURAL_DECIMAL => ExactPluralNumber::Decimal {
                 negative: self.read_bool(),
                 integer_part: self.read_u64(),
                 fractional_digits: self.read_u64(),
@@ -710,8 +824,8 @@ impl<'a> WireReader<'a> {
 
     fn read_validated_select(&mut self) -> ValidatedSelect {
         match self.read_u8() {
-            0 => {
-                let parameter_index = self.read_u64() as usize;
+            wire_tags::VALIDATED_SELECT_PLURAL => {
+                let parameter_index = self.read_u64_as_usize();
                 let parameter_name = self.read_str();
                 let parameter_clever_name = self.read_str();
                 let parameter_type = self.read_param_type();
@@ -722,14 +836,14 @@ impl<'a> WireReader<'a> {
                 } else {
                     None
                 };
-                let exact_branch_count = self.read_u32() as usize;
+                let exact_branch_count = self.read_u32_as_usize();
                 let mut exact_branches = Vec::with_capacity(exact_branch_count);
                 for _ in 0..exact_branch_count {
                     let key = self.read_exact_plural();
                     let pattern = self.read_validated_pattern();
                     exact_branches.push((key, pattern));
                 }
-                let category_branch_count = self.read_u32() as usize;
+                let category_branch_count = self.read_u32_as_usize();
                 let mut category_branches = Vec::with_capacity(category_branch_count);
                 for _ in 0..category_branch_count {
                     let category = self.read_plural_category();
@@ -750,15 +864,15 @@ impl<'a> WireReader<'a> {
                     default_branch,
                 })
             }
-            1 => {
-                let parameter_index = self.read_u64() as usize;
+            wire_tags::VALIDATED_SELECT_ENUM => {
+                let parameter_index = self.read_u64_as_usize();
                 let parameter_name = self.read_str();
                 let parameter_clever_name = self.read_str();
-                let enum_id = EnumTypeId(self.read_u64() as usize);
-                let branch_count = self.read_u32() as usize;
+                let enum_id = EnumTypeId(self.read_u64_as_usize());
+                let branch_count = self.read_u32_as_usize();
                 let mut branches = Vec::with_capacity(branch_count);
                 for _ in 0..branch_count {
-                    let variant_index = self.read_u64() as usize;
+                    let variant_index = self.read_u64_as_usize();
                     let ftl_key = self.read_str();
                     let clever_variant_name = self.read_str();
                     let pattern = self.read_validated_pattern();
@@ -769,7 +883,7 @@ impl<'a> WireReader<'a> {
                         pattern,
                     });
                 }
-                let default_variant_index = self.read_u64() as usize;
+                let default_variant_index = self.read_u64_as_usize();
                 let default_branch = self.read_validated_pattern();
                 ValidatedSelect::Enum(ValidatedEnumSelect {
                     parameter_index,
@@ -781,11 +895,11 @@ impl<'a> WireReader<'a> {
                     default_branch,
                 })
             }
-            2 => {
-                let parameter_index = self.read_u64() as usize;
+            wire_tags::VALIDATED_SELECT_STRING_MATCH => {
+                let parameter_index = self.read_u64_as_usize();
                 let parameter_name = self.read_str();
                 let parameter_clever_name = self.read_str();
-                let branch_count = self.read_u32() as usize;
+                let branch_count = self.read_u32_as_usize();
                 let mut branches = Vec::with_capacity(branch_count);
                 for _ in 0..branch_count {
                     let key = self.read_str();
@@ -801,11 +915,11 @@ impl<'a> WireReader<'a> {
                     default_branch,
                 })
             }
-            3 => {
-                let parameter_index = self.read_u64() as usize;
+            wire_tags::VALIDATED_SELECT_ENUM_TAG => {
+                let parameter_index = self.read_u64_as_usize();
                 let parameter_name = self.read_str();
                 let parameter_clever_name = self.read_str();
-                let branch_count = self.read_u32() as usize;
+                let branch_count = self.read_u32_as_usize();
                 let mut branches = Vec::with_capacity(branch_count);
                 for _ in 0..branch_count {
                     let tag = self.read_u16();
@@ -827,29 +941,33 @@ impl<'a> WireReader<'a> {
 
     fn read_validated_elem(&mut self) -> ValidatedElement {
         match self.read_u8() {
-            0 => ValidatedElement::Text(self.read_str()),
-            1 => ValidatedElement::VarRef {
-                parameter_index: self.read_u64() as usize,
+            wire_tags::VALIDATED_ELEM_TEXT => ValidatedElement::Text(self.read_str()),
+            wire_tags::VALIDATED_ELEM_VAR_REF => ValidatedElement::VarRef {
+                parameter_index: self.read_u64_as_usize(),
                 name: self.read_str(),
                 clever_name: self.read_str(),
                 parameter_type: self.read_param_type(),
             },
-            2 => ValidatedElement::Select(self.read_validated_select()),
-            3 => {
+            wire_tags::VALIDATED_ELEM_SELECT => {
+                ValidatedElement::Select(self.read_validated_select())
+            }
+            wire_tags::VALIDATED_ELEM_FORMAT_NUMBER => {
                 let argument = match self.read_u8() {
-                    0 => ValidatedNumberArg::Param(self.read_str()),
-                    1 => ValidatedNumberArg::Literal(self.read_number_value()),
+                    wire_tags::VALIDATED_NUM_ARG_PARAM => ValidatedNumberArg::Param(self.read_str()),
+                    wire_tags::VALIDATED_NUM_ARG_LITERAL => {
+                        ValidatedNumberArg::Literal(self.read_number_value())
+                    }
                     other => panic!("unknown wire ValidatedNumberArg tag {other}"),
                 };
                 let options = self.read_number_opts();
                 ValidatedElement::FormatNumber { argument, options }
             }
-            4 => {
+            wire_tags::VALIDATED_ELEM_FORMAT_DATETIME => {
                 let parameter = self.read_str();
                 let options = self.read_datetime_opts();
                 ValidatedElement::FormatDateTime { parameter, options }
             }
-            5 => ValidatedElement::MessageCall {
+            wire_tags::VALIDATED_ELEM_MESSAGE_CALL => ValidatedElement::MessageCall {
                 target_key: self.read_str(),
                 helper_name: self.read_str(),
                 isolate: self.read_bool(),
@@ -860,17 +978,17 @@ impl<'a> WireReader<'a> {
 
     fn read_project_summary(&mut self) -> ProjectSummary {
         ProjectSummary {
-            locales: self.read_u64() as usize,
-            entries: self.read_u64() as usize,
-            enums: self.read_u64() as usize,
+            locales: self.read_u64_as_usize(),
+            entries: self.read_u64_as_usize(),
+            enums: self.read_u64_as_usize(),
         }
     }
 
     fn read_validated_pattern(&mut self) -> ValidatedPattern {
         match self.read_u8() {
-            0 => ValidatedPattern::StaticText(self.read_str()),
-            1 => {
-                let count = self.read_u32() as usize;
+            wire_tags::VALIDATED_PATTERN_STATIC => ValidatedPattern::StaticText(self.read_str()),
+            wire_tags::VALIDATED_PATTERN_COMPOUND => {
+                let count = self.read_u32_as_usize();
                 let mut elements = Vec::with_capacity(count);
                 for _ in 0..count {
                     elements.push(self.read_validated_elem());
@@ -912,16 +1030,20 @@ pub fn init_starter(
 
     let output = call_clever(raw::i18nInitStarter, &input);
     let mut reader = WireReader::new_checked(&output);
-    match reader.read_u8() {
-        0 => Ok(InitStarterOutput {
+    let result = match reader.read_u8() {
+        wire_tags::INIT_STARTER_OK => Ok(InitStarterOutput {
             canonical_locale: reader.read_str(),
             config_toml: reader.read_str(),
             starter_ftl: reader.read_str(),
         }),
-        1 => Err(InitStarterError::InvalidLocale(reader.read_str())),
-        2 => Err(InitStarterError::InvalidPackage(reader.read_str())),
+        wire_tags::INIT_STARTER_INVALID_LOCALE => Err(InitStarterError::InvalidLocale(reader.read_str())),
+        wire_tags::INIT_STARTER_INVALID_PACKAGE => {
+            Err(InitStarterError::InvalidPackage(reader.read_str()))
+        }
         other => panic!("unknown i18nInitStarter status {other}"),
-    }
+    };
+    reader.expect_end();
+    result
 }
 
 pub(crate) fn build_locale_graph(
@@ -949,12 +1071,14 @@ pub(crate) fn build_locale_graph(
     let output = call_clever(raw::i18nBuildLocaleGraph, &input);
     let mut reader = WireReader::new_checked(&output);
     if !reader.read_bool() {
-        return Err(reader.read_diagnostics());
+        let diagnostics = reader.read_diagnostics();
+        reader.expect_end();
+        return Err(diagnostics);
     }
 
-    let default_index = reader.read_u64() as usize;
+    let default_index = reader.read_u64_as_usize();
     let tags = reader.read_str_list();
-    let locale_count = reader.read_u32() as usize;
+    let locale_count = reader.read_u32_as_usize();
     assert_eq!(tags.len(), locale_count);
     let mut locales = Vec::with_capacity(locale_count);
     for tag in tags {
@@ -985,17 +1109,18 @@ pub(crate) fn build_locale_graph(
         });
     }
 
-    let chain_count = reader.read_u32() as usize;
+    let chain_count = reader.read_u32_as_usize();
     let mut chains = Vec::with_capacity(chain_count);
     for _ in 0..chain_count {
-        let chain_length = reader.read_u32() as usize;
+        let chain_length = reader.read_u32_as_usize();
         let mut chain = Vec::with_capacity(chain_length);
         for _ in 0..chain_length {
-            chain.push(reader.read_u64() as usize);
+            chain.push(reader.read_u64_as_usize());
         }
         chains.push(chain);
     }
 
+    reader.expect_end();
     Ok(LocaleGraph::from_wire(default_index, locales, chains))
 }
 
@@ -1007,6 +1132,7 @@ pub(crate) fn lower_ftl(source: &str, file: Option<&Path>) -> (RawResource, Diag
     let mut reader = WireReader::new_checked(&output);
     let diagnostics = reader.read_diagnostics();
     let resource = reader.read_raw_resource();
+    reader.expect_end();
     (resource, diagnostics)
 }
 
@@ -1021,8 +1147,8 @@ fn encode_compile_request(loaded: &LoadedProject, want_code: bool, want_project:
     fluent_bridge::write_u8(
         &mut input,
         match loaded.config.i18n.missing_key_policy {
-            MissingKeyPolicy::Error => 0,
-            MissingKeyPolicy::Fallback => 1,
+            MissingKeyPolicy::Error => wire_tags::MISSING_KEY_POLICY_ERROR,
+            MissingKeyPolicy::Fallback => wire_tags::MISSING_KEY_POLICY_FALLBACK,
         },
     );
     fluent_bridge::write_bool(&mut input, loaded.config.codegen.package.is_some());
@@ -1034,7 +1160,10 @@ fn encode_compile_request(loaded: &LoadedProject, want_code: bool, want_project:
     fluent_bridge::write_str(&mut input, &loaded.config_path.to_string_lossy());
 
     // Pre-validated LocaleGraph (eliminates redundant rebuild in `i18nCompileProject`)
-    fluent_bridge::write_u64(&mut input, loaded.locale_graph.default_index() as u64);
+    fluent_bridge::write_u64(
+        &mut input,
+        u64::try_from(loaded.locale_graph.default_index()).expect("default index fits u64"),
+    );
     let locales = loaded.locale_graph.locales();
     fluent_bridge::write_u32(
         &mut input,
@@ -1058,7 +1187,10 @@ fn encode_compile_request(loaded: &LoadedProject, want_code: bool, want_project:
             u32::try_from(chain.len()).expect("fallback chain length fits u32"),
         );
         for &target_index in chain {
-            fluent_bridge::write_u64(&mut input, target_index as u64);
+            fluent_bridge::write_u64(
+                &mut input,
+                u64::try_from(target_index).expect("fallback target index fits u64"),
+            );
         }
     }
 
@@ -1089,7 +1221,7 @@ fn encode_locale_group(input: &mut Vec<u8>, canonical_tag: &str, files: &[Source
         }
     }
     input[has_errors_position] = u8::from(has_errors);
-    let group_length = (input.len() - group_position) as u64;
+    let group_length = u64::try_from(input.len() - group_position).expect("group length fits u64");
     input[length_position..group_position].copy_from_slice(&group_length.to_le_bytes());
 }
 
@@ -1107,10 +1239,14 @@ pub(crate) fn compile_summary(
     drop(input);
     let mut reader = WireReader::new_checked(&output);
     if !reader.read_bool() {
-        return Err(reader.read_diagnostics());
+        let diagnostics = reader.read_diagnostics();
+        reader.expect_end();
+        return Err(diagnostics);
     }
     let code = reader.read_code();
-    Ok((reader.read_project_summary(), code))
+    let summary = reader.read_project_summary();
+    reader.expect_end();
+    Ok((summary, code))
 }
 
 pub(crate) fn compile_project(loaded: &LoadedProject) -> Result<ValidatedProject, Diagnostics> {
@@ -1122,14 +1258,16 @@ pub(crate) fn compile_project(loaded: &LoadedProject) -> Result<ValidatedProject
     drop(input);
     let mut reader = WireReader::new_checked(&output);
     if !reader.read_bool() {
-        return Err(reader.read_diagnostics());
+        let diagnostics = reader.read_diagnostics();
+        reader.expect_end();
+        return Err(diagnostics);
     }
 
     let generated_code = reader.read_code();
     let _ = reader.read_project_summary();
-    let default_locale_index = reader.read_u64() as usize;
+    let default_locale_index = reader.read_u64_as_usize();
 
-    let locale_count = reader.read_u32() as usize;
+    let locale_count = reader.read_u32_as_usize();
     let mut locales = Vec::with_capacity(locale_count);
     for _ in 0..locale_count {
         let tag = reader.read_str();
@@ -1154,14 +1292,14 @@ pub(crate) fn compile_project(loaded: &LoadedProject) -> Result<ValidatedProject
         });
     }
 
-    let enum_count = reader.read_u32() as usize;
+    let enum_count = reader.read_u32_as_usize();
     let mut enums = Vec::with_capacity(enum_count);
     for _ in 0..enum_count {
-        let id = EnumTypeId(reader.read_u64() as usize);
+        let id = EnumTypeId(reader.read_u64_as_usize());
         let name = reader.read_str();
         let source_entry = reader.read_str();
         let source_parameter = reader.read_str();
-        let variant_count = reader.read_u32() as usize;
+        let variant_count = reader.read_u32_as_usize();
         let mut variants = Vec::with_capacity(variant_count);
         for _ in 0..variant_count {
             let ftl_key = reader.read_str();
@@ -1180,14 +1318,14 @@ pub(crate) fn compile_project(loaded: &LoadedProject) -> Result<ValidatedProject
         });
     }
 
-    let entry_count = reader.read_u32() as usize;
+    let entry_count = reader.read_u32_as_usize();
     let mut entries = Vec::with_capacity(entry_count);
     for _ in 0..entry_count {
         let ftl_key = reader.read_str();
         let message_id = reader.read_str();
         let attribute_id = reader.read_opt_str();
         let clever_method_name = reader.read_str();
-        let parameter_count = reader.read_u32() as usize;
+        let parameter_count = reader.read_u32_as_usize();
         let mut parameters = Vec::with_capacity(parameter_count);
         for _ in 0..parameter_count {
             let name = reader.read_str();
@@ -1200,7 +1338,7 @@ pub(crate) fn compile_project(loaded: &LoadedProject) -> Result<ValidatedProject
             });
         }
         let uses_formatter = reader.read_bool();
-        let implementation_count = reader.read_u32() as usize;
+        let implementation_count = reader.read_u32_as_usize();
         let mut implementations = BTreeMap::new();
         for _ in 0..implementation_count {
             let canonical_locale = reader.read_str();
@@ -1227,6 +1365,7 @@ pub(crate) fn compile_project(loaded: &LoadedProject) -> Result<ValidatedProject
         });
     }
 
+    reader.expect_end();
     Ok(ValidatedProject {
         config: loaded.config.clone(),
         locale_graph: loaded.locale_graph.clone(),
@@ -1251,6 +1390,691 @@ mod tests {
         let mut reader = WireReader::new_checked(&output);
         assert!(reader.read_bool());
         assert_eq!(reader.read_str(), "zh-Hans-CN");
+        reader.expect_end();
+    }
+
+    #[test]
+    fn wire_reader_rejects_non_binary_bool_and_trailing_bytes() {
+        for invalid_bool in [2u8, 42u8, 255u8] {
+            let buffer = [WIRE_PROTOCOL_VERSION, invalid_bool];
+            let rejected = std::panic::catch_unwind(|| {
+                let mut reader = WireReader::new_checked(&buffer);
+                let _ = reader.read_bool();
+            });
+            assert!(
+                rejected.is_err(),
+                "wire bool byte {invalid_bool} must panic"
+            );
+        }
+
+        let valid_bools = [WIRE_PROTOCOL_VERSION, 0u8, 1u8];
+        let mut reader = WireReader::new_checked(&valid_bools);
+        assert!(!reader.read_bool());
+        assert!(reader.read_bool());
+        reader.expect_end();
+
+        let trailing = [WIRE_PROTOCOL_VERSION, 1u8, 0u8];
+        let rejected_trailing = std::panic::catch_unwind(|| {
+            let mut reader = WireReader::new_checked(&trailing);
+            assert!(reader.read_bool());
+            reader.expect_end();
+        });
+        assert!(
+            rejected_trailing.is_err(),
+            "expect_end must panic on trailing unread bytes"
+        );
+    }
+
+    fn repo_root_dir() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("crates dir")
+            .parent()
+            .expect("repo root")
+            .to_path_buf()
+    }
+
+    fn parse_clever_u8_const(source: &str, name: &str) -> u8 {
+        let prefix = format!("const {name}: U8 =");
+        for line in source.lines() {
+            let trimmed = line.trim();
+            if let Some(rest) = trimmed.strip_prefix(&prefix) {
+                let value_text = rest
+                    .split("//")
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .strip_suffix("u8")
+                    .expect("expected u8 suffix on Clever const");
+                return value_text
+                    .parse::<u8>()
+                    .expect("expected valid u8 literal in Clever const");
+            }
+        }
+        panic!("Clever U8 const `{name}` not found");
+    }
+
+    fn parse_clever_u8_enum(source: &str, enum_name: &str) -> Vec<(String, u8)> {
+        let header = format!("enum {enum_name}: U8 {{");
+        let mut inside = false;
+        let mut variants = Vec::new();
+        for line in source.lines() {
+            let trimmed = line.trim();
+            if !inside {
+                if trimmed == header {
+                    inside = true;
+                }
+                continue;
+            }
+            if trimmed == "}" {
+                break;
+            }
+            let cleaned = trimmed.split("//").next().unwrap_or("").trim();
+            if cleaned.is_empty() {
+                continue;
+            }
+            let stripped = cleaned.trim_end_matches(',');
+            let (variant, value_text) = stripped
+                .split_once('=')
+                .unwrap_or_else(|| panic!("expected `Variant = N` in `{enum_name}`, got `{cleaned}`"));
+            let value = value_text
+                .trim()
+                .parse::<u8>()
+                .unwrap_or_else(|error| panic!("invalid discriminant in `{enum_name}`: {error}"));
+            variants.push((variant.trim().to_owned(), value));
+        }
+        assert!(
+            !variants.is_empty(),
+            "Clever U8 enum `{enum_name}` not found or empty"
+        );
+        variants
+    }
+
+    fn extract_clever_function_body<'a>(source: &'a str, signature_prefix: &str) -> &'a str {
+        let start = source
+            .find(signature_prefix)
+            .unwrap_or_else(|| panic!("Clever function `{signature_prefix}` not found"));
+        let rest = &source[start..];
+        let mut depth = 0usize;
+        let mut opened = false;
+        for (offset, character) in rest.char_indices() {
+            match character {
+                '{' => {
+                    depth += 1;
+                    opened = true;
+                }
+                '}' => {
+                    depth -= 1;
+                    if opened && depth == 0 {
+                        return &rest[..=offset];
+                    }
+                }
+                _ => {}
+            }
+        }
+        panic!("unterminated Clever function `{signature_prefix}`");
+    }
+
+    fn parse_clever_adt_write_tags(function_body: &str) -> Vec<(String, u8)> {
+        let mut result = Vec::new();
+        let mut current_arm: Option<String> = None;
+        for line in function_body.lines() {
+            let trimmed = line.trim();
+            if let Some((pattern, after_arrow)) = trimmed.split_once("->") {
+                let arm = pattern.trim().strip_prefix("is ").unwrap_or(pattern.trim()).trim();
+                if arm.contains('.') {
+                    if let Some(tag) = extract_wire_write_u8_literal(after_arrow) {
+                        result.push((arm.to_owned(), tag));
+                        current_arm = None;
+                    } else {
+                        current_arm = Some(arm.to_owned());
+                    }
+                    continue;
+                }
+            }
+            if let Some(arm) = current_arm.as_ref()
+                && let Some(tag) = extract_wire_write_u8_literal(trimmed)
+            {
+                result.push((arm.clone(), tag));
+                current_arm = None;
+            }
+        }
+        result
+    }
+
+    fn extract_wire_write_u8_literal(snippet: &str) -> Option<u8> {
+        let marker = "wireWriteU8(";
+        let start = snippet.find(marker)?;
+        let args = &snippet[start + marker.len()..];
+        let end = args.find(')')?;
+        let (_, literal) = args[..end].split_once(',')?;
+        literal.trim().strip_suffix("u8")?.parse::<u8>().ok()
+    }
+
+    #[test]
+    fn wire_protocol_ssot_parity_with_clever_sources() {
+        let root = repo_root_dir();
+        let wire_source = std::fs::read_to_string(root.join("compiler/src/wire.clvr"))
+            .expect("read compiler/src/wire.clvr");
+        let api_source = std::fs::read_to_string(root.join("compiler/src/api.clvr"))
+            .expect("read compiler/src/api.clvr");
+        let lower_ast_source = std::fs::read_to_string(root.join("compiler/src/lower_ast.clvr"))
+            .expect("read compiler/src/lower_ast.clvr");
+        let diagnostics_source =
+            std::fs::read_to_string(root.join("compiler/src/diagnostics.clvr"))
+                .expect("read compiler/src/diagnostics.clvr");
+        let ir_source = std::fs::read_to_string(root.join("compiler/src/ir.clvr"))
+            .expect("read compiler/src/ir.clvr");
+        let plural_meta_source =
+            std::fs::read_to_string(root.join("compiler/src/plural_meta.clvr"))
+                .expect("read compiler/src/plural_meta.clvr");
+        let project_source = std::fs::read_to_string(root.join("compiler/src/project.clvr"))
+            .expect("read compiler/src/project.clvr");
+        let locale_source = std::fs::read_to_string(root.join("runtime/src/locale.clvr"))
+            .expect("read runtime/src/locale.clvr");
+        let plural_source = std::fs::read_to_string(root.join("runtime/src/plural.clvr"))
+            .expect("read runtime/src/plural.clvr");
+        let format_source = std::fs::read_to_string(root.join("runtime/src/format.clvr"))
+            .expect("read runtime/src/format.clvr");
+
+        // 1. WIRE_PROTOCOL_VERSION parity
+        assert_eq!(
+            parse_clever_u8_const(&wire_source, "WIRE_PROTOCOL_VERSION"),
+            WIRE_PROTOCOL_VERSION,
+            "WIRE_PROTOCOL_VERSION mismatch between wire.clvr and ffi.rs"
+        );
+
+        // 2. Ensure `api.clvr` uses `.discriminant` instead of manual `*Tag` switches.
+        for obsolete_helper in [
+            "fun builtinFuncTag(",
+            "fun pluralKindTag(",
+            "fun pluralCategoryTag(",
+            "fun textDirectionTag(",
+            "fun numberStyleTag(",
+            "fun currencyDisplayTag(",
+            "fun dateTimeStyleTag(",
+            "fun textWidthTag(",
+            "fun numericStyleTag(",
+            "fun monthStyleTag(",
+        ] {
+            assert!(
+                !api_source.contains(obsolete_helper),
+                "api.clvr must use `.discriminant` instead of `{obsolete_helper}`"
+            );
+        }
+
+        // 3. Pinned `: U8` enums across compiler & runtime vs Rust WireReader / encoders
+        let diag_codes = parse_clever_u8_enum(&diagnostics_source, "DiagCode");
+        for (variant, tag) in &diag_codes {
+            let payload = [WIRE_PROTOCOL_VERSION, *tag];
+            let mut reader = WireReader::new_checked(&payload);
+            let decoded = reader.read_diag_code();
+            reader.expect_end();
+            assert_eq!(decoded.as_str(), variant, "DiagCode tag {tag} mismatch");
+        }
+
+        let severities = parse_clever_u8_enum(&diagnostics_source, "Severity");
+        assert_eq!(
+            severities,
+            vec![("Error".to_owned(), 0), ("Warning".to_owned(), 1)]
+        );
+
+        let builtin_functions = parse_clever_u8_enum(&ir_source, "BuiltinFunction");
+        assert_eq!(
+            builtin_functions,
+            vec![("Number".to_owned(), 0), ("DateTime".to_owned(), 1)]
+        );
+
+        let plural_kinds = parse_clever_u8_enum(&plural_meta_source, "PluralKind");
+        for (variant, tag) in &plural_kinds {
+            let payload = [WIRE_PROTOCOL_VERSION, *tag];
+            let mut reader = WireReader::new_checked(&payload);
+            let decoded = reader.read_plural_kind();
+            reader.expect_end();
+            assert_eq!(format!("{decoded:?}"), *variant, "PluralKind tag {tag} mismatch");
+        }
+
+        let policies = parse_clever_u8_enum(&project_source, "MissingKeyPolicy");
+        assert_eq!(
+            policies,
+            vec![
+                ("Error".to_owned(), wire_tags::MISSING_KEY_POLICY_ERROR),
+                ("Fallback".to_owned(), wire_tags::MISSING_KEY_POLICY_FALLBACK),
+            ]
+        );
+
+        let wire_error_kinds = parse_clever_u8_enum(&lower_ast_source, "FluentWireErrorKind");
+        assert_eq!(
+            wire_error_kinds,
+            vec![
+                ("Other".to_owned(), fluent_bridge::ast_wire_tags::ERROR_KIND_OTHER),
+                (
+                    "DuplicatedNamedArgument".to_owned(),
+                    fluent_bridge::ast_wire_tags::ERROR_KIND_DUPLICATED_NAMED_ARG,
+                ),
+                (
+                    "ExpectedLiteral".to_owned(),
+                    fluent_bridge::ast_wire_tags::ERROR_KIND_EXPECTED_LITERAL,
+                ),
+                (
+                    "PositionalArgumentFollowsNamed".to_owned(),
+                    fluent_bridge::ast_wire_tags::ERROR_KIND_POSITIONAL_FOLLOWS_NAMED,
+                ),
+            ]
+        );
+
+        let directions = parse_clever_u8_enum(&locale_source, "TextDirection");
+        for (variant, tag) in &directions {
+            let payload = [WIRE_PROTOCOL_VERSION, *tag];
+            let mut reader = WireReader::new_checked(&payload);
+            let decoded = reader.read_text_direction();
+            reader.expect_end();
+            assert_eq!(format!("{decoded:?}"), *variant, "TextDirection tag {tag} mismatch");
+        }
+
+        let categories = parse_clever_u8_enum(&plural_source, "PluralCategory");
+        for (variant, tag) in &categories {
+            let payload = [WIRE_PROTOCOL_VERSION, *tag];
+            let mut reader = WireReader::new_checked(&payload);
+            let decoded = reader.read_plural_category();
+            reader.expect_end();
+            assert_eq!(
+                format!("{decoded:?}"),
+                *variant,
+                "PluralCategory tag {tag} mismatch"
+            );
+        }
+
+        let number_styles = parse_clever_u8_enum(&format_source, "NumberStyle");
+        assert_eq!(
+            number_styles,
+            vec![
+                ("Decimal".to_owned(), 0),
+                ("Currency".to_owned(), 1),
+                ("Percent".to_owned(), 2),
+            ]
+        );
+
+        let currency_displays = parse_clever_u8_enum(&format_source, "CurrencyDisplay");
+        assert_eq!(
+            currency_displays,
+            vec![
+                ("Symbol".to_owned(), 0),
+                ("Code".to_owned(), 1),
+                ("Name".to_owned(), 2),
+            ]
+        );
+
+        let datetime_styles = parse_clever_u8_enum(&format_source, "DateTimeStyle");
+        for (variant, tag) in &datetime_styles {
+            let payload = [WIRE_PROTOCOL_VERSION, *tag];
+            let mut reader = WireReader::new_checked(&payload);
+            let decoded = reader.read_datetime_style();
+            reader.expect_end();
+            assert_eq!(
+                format!("{decoded:?}"),
+                *variant,
+                "DateTimeStyle tag {tag} mismatch"
+            );
+        }
+
+        let text_widths = parse_clever_u8_enum(&format_source, "TextWidth");
+        for (variant, tag) in &text_widths {
+            let payload = [WIRE_PROTOCOL_VERSION, *tag];
+            let mut reader = WireReader::new_checked(&payload);
+            let decoded = reader.read_text_width();
+            reader.expect_end();
+            assert_eq!(format!("{decoded:?}"), *variant, "TextWidth tag {tag} mismatch");
+        }
+
+        let numeric_styles = parse_clever_u8_enum(&format_source, "NumericStyle");
+        for (variant, tag) in &numeric_styles {
+            let payload = [WIRE_PROTOCOL_VERSION, *tag];
+            let mut reader = WireReader::new_checked(&payload);
+            let decoded = reader.read_numeric_style();
+            reader.expect_end();
+            assert_eq!(
+                format!("{decoded:?}"),
+                *variant,
+                "NumericStyle tag {tag} mismatch"
+            );
+        }
+
+        let month_styles = parse_clever_u8_enum(&format_source, "MonthStyle");
+        for (variant, tag) in &month_styles {
+            let payload = [WIRE_PROTOCOL_VERSION, *tag];
+            let mut reader = WireReader::new_checked(&payload);
+            let decoded = reader.read_month_style();
+            reader.expect_end();
+            assert_eq!(format!("{decoded:?}"), *variant, "MonthStyle tag {tag} mismatch");
+        }
+
+        // 4. Tagged ADT wire encoders in `compiler/src/api.clvr` vs Rust `wire_tags`
+        assert_eq!(
+            parse_clever_adt_write_tags(extract_clever_function_body(
+                &api_source,
+                "private fun wireWriteNumberValue("
+            )),
+            vec![
+                ("NumberValue.Int".to_owned(), wire_tags::NUMBER_VALUE_INT),
+                ("NumberValue.Decimal".to_owned(), wire_tags::NUMBER_VALUE_DECIMAL),
+            ]
+        );
+        assert_eq!(
+            parse_clever_adt_write_tags(extract_clever_function_body(
+                &api_source,
+                "private fun wireWriteRawLiteral("
+            )),
+            vec![
+                ("RawLiteral.Str".to_owned(), wire_tags::RAW_LITERAL_STR),
+                ("RawLiteral.Num".to_owned(), wire_tags::RAW_LITERAL_NUM),
+            ]
+        );
+        assert_eq!(
+            parse_clever_adt_write_tags(extract_clever_function_body(
+                &api_source,
+                "private fun wireWriteRawFuncArg("
+            )),
+            vec![
+                ("RawFunctionArg.VarRef".to_owned(), wire_tags::RAW_FUNC_ARG_VAR_REF),
+                (
+                    "RawFunctionArg.NumberLiteral".to_owned(),
+                    wire_tags::RAW_FUNC_ARG_NUMBER_LITERAL,
+                ),
+            ]
+        );
+        assert_eq!(
+            parse_clever_adt_write_tags(extract_clever_function_body(
+                &api_source,
+                "private fun wireWriteRawVariantKey("
+            )),
+            vec![
+                (
+                    "RawVariantKey.Identifier".to_owned(),
+                    wire_tags::RAW_VARIANT_KEY_IDENTIFIER,
+                ),
+                ("RawVariantKey.Number".to_owned(), wire_tags::RAW_VARIANT_KEY_NUMBER),
+            ]
+        );
+        assert_eq!(
+            parse_clever_adt_write_tags(extract_clever_function_body(
+                &api_source,
+                "private fun wireWriteRawSelectSelector("
+            )),
+            vec![
+                ("RawSelectSelector.VarRef".to_owned(), wire_tags::RAW_SELECTOR_VAR_REF),
+                (
+                    "RawSelectSelector.StringLiteral".to_owned(),
+                    wire_tags::RAW_SELECTOR_STRING_LITERAL,
+                ),
+                (
+                    "RawSelectSelector.NumberLiteral".to_owned(),
+                    wire_tags::RAW_SELECTOR_NUMBER_LITERAL,
+                ),
+                (
+                    "RawSelectSelector.TermAttr".to_owned(),
+                    wire_tags::RAW_SELECTOR_TERM_ATTR,
+                ),
+                (
+                    "RawSelectSelector.NumberCall".to_owned(),
+                    wire_tags::RAW_SELECTOR_NUMBER_CALL,
+                ),
+            ]
+        );
+        assert_eq!(
+            parse_clever_adt_write_tags(extract_clever_function_body(
+                &api_source,
+                "private partial fun wireWriteRawExpr("
+            )),
+            vec![
+                ("RawExpr.StringLiteral".to_owned(), wire_tags::RAW_EXPR_STRING_LITERAL),
+                ("RawExpr.NumberLiteral".to_owned(), wire_tags::RAW_EXPR_NUMBER_LITERAL),
+                ("RawExpr.VarRef".to_owned(), wire_tags::RAW_EXPR_VAR_REF),
+                ("RawExpr.TermRef".to_owned(), wire_tags::RAW_EXPR_TERM_REF),
+                ("RawExpr.MessageRef".to_owned(), wire_tags::RAW_EXPR_MESSAGE_REF),
+                ("RawExpr.FunctionCall".to_owned(), wire_tags::RAW_EXPR_FUNCTION_CALL),
+                ("RawExpr.Select".to_owned(), wire_tags::RAW_EXPR_SELECT),
+            ]
+        );
+        assert_eq!(
+            parse_clever_adt_write_tags(extract_clever_function_body(
+                &api_source,
+                "private fun wireWriteParamTypeAnn("
+            )),
+            vec![
+                ("ParamTypeAnnotation.String".to_owned(), wire_tags::PARAM_TYPE_ANN_STRING),
+                ("ParamTypeAnnotation.I64".to_owned(), wire_tags::PARAM_TYPE_ANN_I64),
+                ("ParamTypeAnnotation.U64".to_owned(), wire_tags::PARAM_TYPE_ANN_U64),
+                (
+                    "ParamTypeAnnotation.Decimal".to_owned(),
+                    wire_tags::PARAM_TYPE_ANN_DECIMAL,
+                ),
+                (
+                    "ParamTypeAnnotation.DateTime".to_owned(),
+                    wire_tags::PARAM_TYPE_ANN_DATETIME,
+                ),
+                ("ParamTypeAnnotation.Enum".to_owned(), wire_tags::PARAM_TYPE_ANN_ENUM),
+            ]
+        );
+        assert_eq!(
+            parse_clever_adt_write_tags(extract_clever_function_body(
+                &api_source,
+                "private fun wireWriteParamType("
+            )),
+            vec![
+                ("ParamType.String".to_owned(), wire_tags::PARAM_TYPE_STRING),
+                ("ParamType.I64".to_owned(), wire_tags::PARAM_TYPE_I64),
+                ("ParamType.U64".to_owned(), wire_tags::PARAM_TYPE_U64),
+                ("ParamType.Decimal".to_owned(), wire_tags::PARAM_TYPE_DECIMAL),
+                ("ParamType.DateTime".to_owned(), wire_tags::PARAM_TYPE_DATETIME),
+                ("ParamType.Enum".to_owned(), wire_tags::PARAM_TYPE_ENUM),
+            ]
+        );
+        assert_eq!(
+            parse_clever_adt_write_tags(extract_clever_function_body(
+                &api_source,
+                "private fun wireWriteValidatedNumArg("
+            )),
+            vec![
+                (
+                    "ValidatedNumberArg.Param".to_owned(),
+                    wire_tags::VALIDATED_NUM_ARG_PARAM,
+                ),
+                (
+                    "ValidatedNumberArg.Literal".to_owned(),
+                    wire_tags::VALIDATED_NUM_ARG_LITERAL,
+                ),
+            ]
+        );
+        assert_eq!(
+            parse_clever_adt_write_tags(extract_clever_function_body(
+                &api_source,
+                "private fun wireWriteExactPlural("
+            )),
+            vec![
+                ("ExactPluralNumber.I64".to_owned(), wire_tags::EXACT_PLURAL_I64),
+                ("ExactPluralNumber.U64".to_owned(), wire_tags::EXACT_PLURAL_U64),
+                (
+                    "ExactPluralNumber.Decimal".to_owned(),
+                    wire_tags::EXACT_PLURAL_DECIMAL,
+                ),
+            ]
+        );
+        assert_eq!(
+            parse_clever_adt_write_tags(extract_clever_function_body(
+                &api_source,
+                "private partial fun wireWriteValidatedSelect("
+            )),
+            vec![
+                (
+                    "ValidatedSelect.Plural".to_owned(),
+                    wire_tags::VALIDATED_SELECT_PLURAL,
+                ),
+                (
+                    "ValidatedSelect.Enum".to_owned(),
+                    wire_tags::VALIDATED_SELECT_ENUM,
+                ),
+                (
+                    "ValidatedSelect.EnumTag".to_owned(),
+                    wire_tags::VALIDATED_SELECT_ENUM_TAG,
+                ),
+                (
+                    "ValidatedSelect.StringMatch".to_owned(),
+                    wire_tags::VALIDATED_SELECT_STRING_MATCH,
+                ),
+            ]
+        );
+        assert_eq!(
+            parse_clever_adt_write_tags(extract_clever_function_body(
+                &api_source,
+                "private partial fun wireWriteValidatedElem("
+            )),
+            vec![
+                ("ValidatedElement.Text".to_owned(), wire_tags::VALIDATED_ELEM_TEXT),
+                ("ValidatedElement.VarRef".to_owned(), wire_tags::VALIDATED_ELEM_VAR_REF),
+                ("ValidatedElement.Select".to_owned(), wire_tags::VALIDATED_ELEM_SELECT),
+                (
+                    "ValidatedElement.FormatNumber".to_owned(),
+                    wire_tags::VALIDATED_ELEM_FORMAT_NUMBER,
+                ),
+                (
+                    "ValidatedElement.FormatDateTime".to_owned(),
+                    wire_tags::VALIDATED_ELEM_FORMAT_DATETIME,
+                ),
+                (
+                    "ValidatedElement.MessageCall".to_owned(),
+                    wire_tags::VALIDATED_ELEM_MESSAGE_CALL,
+                ),
+            ]
+        );
+
+        let raw_pattern_body =
+            extract_clever_function_body(&api_source, "private partial fun wireWriteRawPattern(");
+        assert!(raw_pattern_body.contains(&format!(
+            "wireWriteU8(output, {}u8)",
+            wire_tags::RAW_PATTERN_ELEM_TEXT
+        )));
+        assert!(raw_pattern_body.contains(&format!(
+            "wireWriteU8(output, {}u8)",
+            wire_tags::RAW_PATTERN_ELEM_PLACEABLE
+        )));
+
+        let validated_pattern_body = extract_clever_function_body(
+            &api_source,
+            "private partial fun wireWriteValidatedPattern(",
+        );
+        assert!(validated_pattern_body.contains(&format!(
+            "wireWriteU8(output, {}u8)",
+            wire_tags::VALIDATED_PATTERN_STATIC
+        )));
+        assert!(validated_pattern_body.contains(&format!(
+            "wireWriteU8(output, {}u8)",
+            wire_tags::VALIDATED_PATTERN_COMPOUND
+        )));
+
+        let init_starter_body =
+            extract_clever_function_body(&api_source, "export fun i18nInitStarter(");
+        assert!(init_starter_body.contains(&format!(
+            "wireWriteU8(response, {}u8)",
+            wire_tags::INIT_STARTER_OK
+        )));
+        assert!(init_starter_body.contains(&format!(
+            "wireWriteU8(response, {}u8)",
+            wire_tags::INIT_STARTER_INVALID_LOCALE
+        )));
+        assert!(init_starter_body.contains(&format!(
+            "wireWriteU8(response, {}u8)",
+            wire_tags::INIT_STARTER_INVALID_PACKAGE
+        )));
+
+        // 5. AST wire tags in `compiler/src/lower_ast.clvr` vs `fluent_bridge::ast_wire_tags`
+        let inline_expr_body =
+            extract_clever_function_body(&lower_ast_source, "private partial fun readAstInlineExpr(");
+        for (tag, constructor) in [
+            (
+                fluent_bridge::ast_wire_tags::INLINE_STRING_LITERAL,
+                "AstInlineExpr.StringLiteral",
+            ),
+            (
+                fluent_bridge::ast_wire_tags::INLINE_NUMBER_LITERAL,
+                "AstInlineExpr.NumberLiteral",
+            ),
+            (
+                fluent_bridge::ast_wire_tags::INLINE_VARIABLE_REF,
+                "AstInlineExpr.VariableReference",
+            ),
+            (
+                fluent_bridge::ast_wire_tags::INLINE_TERM_REF,
+                "AstInlineExpr.TermReference",
+            ),
+            (
+                fluent_bridge::ast_wire_tags::INLINE_MESSAGE_REF,
+                "AstInlineExpr.MessageReference",
+            ),
+            (
+                fluent_bridge::ast_wire_tags::INLINE_FUNCTION_REF,
+                "AstInlineExpr.FunctionReference",
+            ),
+            (
+                fluent_bridge::ast_wire_tags::INLINE_PLACEABLE,
+                "AstInlineExpr.Placeable",
+            ),
+        ] {
+            let expected_arm = format!("{tag}u8 ->");
+            let arm_start = inline_expr_body
+                .find(&expected_arm)
+                .unwrap_or_else(|| panic!("missing `{expected_arm}` in readAstInlineExpr"));
+            let next_arm = format!("{}u8 ->", tag + 1);
+            let arm_end = inline_expr_body[arm_start..]
+                .find(&next_arm)
+                .map(|delta| arm_start + delta)
+                .unwrap_or(inline_expr_body.len());
+            assert!(
+                inline_expr_body[arm_start..arm_end].contains(constructor),
+                "readAstInlineExpr arm `{expected_arm}` does not construct `{constructor}`"
+            );
+        }
+
+        let ast_expr_body =
+            extract_clever_function_body(&lower_ast_source, "private partial fun readAstExpr(");
+        assert!(ast_expr_body.contains(&format!(
+            "tag == {}u8",
+            fluent_bridge::ast_wire_tags::EXPR_INLINE
+        )));
+        assert!(ast_expr_body.contains(&format!(
+            "tag == {}u8",
+            fluent_bridge::ast_wire_tags::EXPR_SELECT
+        )));
+        assert!(ast_expr_body.contains(&format!(
+            "keyTag == {}u8",
+            fluent_bridge::ast_wire_tags::VARIANT_KEY_IDENTIFIER
+        )));
+        assert!(ast_expr_body.contains(&format!(
+            "keyTag == {}u8",
+            fluent_bridge::ast_wire_tags::VARIANT_KEY_NUMBER_LITERAL
+        )));
+
+        let ast_pattern_body =
+            extract_clever_function_body(&lower_ast_source, "private partial fun readAstPattern(");
+        assert!(ast_pattern_body.contains(&format!(
+            "tag == {}u8",
+            fluent_bridge::ast_wire_tags::PATTERN_ELEM_TEXT
+        )));
+        assert!(ast_pattern_body.contains(&format!(
+            "tag == {}u8",
+            fluent_bridge::ast_wire_tags::PATTERN_ELEM_PLACEABLE
+        )));
+
+        let ast_file_body =
+            extract_clever_function_body(&lower_ast_source, "partial fun readAstFile(");
+        assert!(ast_file_body.contains(&format!(
+            "tag == {}u8",
+            fluent_bridge::ast_wire_tags::ENTRY_MESSAGE
+        )));
+        assert!(ast_file_body.contains(&format!(
+            "tag == {}u8",
+            fluent_bridge::ast_wire_tags::ENTRY_TERM
+        )));
     }
 
     #[test]

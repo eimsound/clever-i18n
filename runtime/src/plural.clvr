@@ -37,6 +37,7 @@ enum CardinalRuleId: U8 {
   Ga = 20,
   Ro = 21,
   Mk = 22,
+  PtPt = 23,
 }
 
 @derive(Eq, Show)
@@ -236,6 +237,28 @@ fun cardinalPt(operands: &PluralOperands): PluralCategory {
   PluralCategory.Other
 }
 
+fun cardinalPtPt(operands: &PluralOperands): PluralCategory {
+  if (
+    (
+      operands.compactDecimalExponent == 0u8 &&
+        operands.integerDigits != 0u64 &&
+        operands.integerDigits % 1_000_000u64 == 0u64 &&
+        operands.fractionDigitCount == 0u8
+    ) ||
+      operands.compactDecimalExponent > 5u8
+  ) {
+    return PluralCategory.Many
+  }
+  if (
+    operands.compactDecimalExponent == 0u8 &&
+      operands.integerDigits == 1u64 &&
+      operands.fractionDigitCount == 0u8
+  ) {
+    return PluralCategory.One
+  }
+  PluralCategory.Other
+}
+
 fun cardinalEs(operands: &PluralOperands): PluralCategory {
   if (
     (
@@ -370,7 +393,6 @@ fun cardinalSl(operands: &PluralOperands): PluralCategory {
 
 fun cardinalLt(operands: &PluralOperands): PluralCategory {
   if (operands.fractionDigits != 0u64) { return PluralCategory.Many }
-  if (operands.fractionDigitsWithoutTrailingZeros != 0u64) { return PluralCategory.Other }
   val modulo10 = operands.integerDigits % 10u64
   val modulo100 = operands.integerDigits % 100u64
   val isTeen = modulo100 >= 11u64 && modulo100 <= 19u64
@@ -650,7 +672,88 @@ fun ordinalCa(operands: &PluralOperands): PluralCategory {
 
 // ---- Rule Resolution & Dynamic Dispatchers ---------------------------------------------------
 
-fun resolveCardinalRule(language: &String): CardinalRuleId {
+private fun pluralIsAsciiUpper(byte: U8): Bool = byte >= 65u8 && byte <= 90u8
+
+private fun pluralIsAsciiLower(byte: U8): Bool = byte >= 97u8 && byte <= 122u8
+
+private fun pluralIsAsciiAlpha(byte: U8): Bool =
+  pluralIsAsciiUpper(byte) || pluralIsAsciiLower(byte)
+
+private fun pluralIsSep(byte: U8): Bool = byte == 45u8 || byte == 95u8
+
+private fun pluralAllAlpha(bytes: &Bytes, start: U64, end: U64): Bool {
+  for (i in start until end) {
+    if (!pluralIsAsciiAlpha(bytes[i])) { return false }
+  }
+  true
+}
+
+private fun pluralSliceLower(bytes: &Bytes, start: U64, end: U64): String {
+  var output = Bytes.withCapacity(end - start)
+  for (i in start until end) {
+    val byte = bytes[i]
+    output.push(if (pluralIsAsciiUpper(byte)) { byte +% 32u8 } else { byte })
+  }
+  String(output)
+}
+
+private fun pluralSliceUpper(bytes: &Bytes, start: U64, end: U64): String {
+  var output = Bytes.withCapacity(end - start)
+  for (i in start until end) {
+    val byte = bytes[i]
+    output.push(if (pluralIsAsciiLower(byte)) { byte -% 32u8 } else { byte })
+  }
+  String(output)
+}
+
+private fun pluralSubtagEnd(bytes: &Bytes, start: U64): U64 {
+  var end = start
+  while (end < bytes.len && !pluralIsSep(bytes[end])) decreases (bytes.len - end) {
+    end = end + 1u64
+  }
+  end
+}
+
+private fun extractPluralLanguageAndRegion(localeTag: &String): (String, String) {
+  val bytes = localeTag.utf8
+  if (bytes.len == 0u64) { return ("", "") }
+  val languageEnd = pluralSubtagEnd(bytes, 0u64)
+  val languageLength = languageEnd
+  if (
+    (languageLength != 2u64 && languageLength != 3u64) ||
+      !pluralAllAlpha(bytes, 0u64, languageEnd)
+  ) {
+    return ("", "")
+  }
+  val language = pluralSliceLower(bytes, 0u64, languageEnd)
+  if (languageEnd >= bytes.len) { return (language, "") }
+
+  var nextStart = languageEnd + 1u64
+  if (nextStart >= bytes.len) { return (language, "") }
+  val secondEnd = pluralSubtagEnd(bytes, nextStart)
+  val secondLength = secondEnd - nextStart
+  if (secondLength == 2u64 && pluralAllAlpha(bytes, nextStart, secondEnd)) {
+    return (language, pluralSliceUpper(bytes, nextStart, secondEnd))
+  }
+  // Skip optional 4-letter script subtag (e.g. `pt-Latn-PT`).
+  if (secondLength == 4u64 && pluralAllAlpha(
+    bytes,
+    nextStart,
+    secondEnd
+  ) && secondEnd < bytes.len) {
+    nextStart = secondEnd + 1u64
+    if (nextStart < bytes.len) {
+      val thirdEnd = pluralSubtagEnd(bytes, nextStart)
+      if (thirdEnd - nextStart == 2u64 && pluralAllAlpha(bytes, nextStart, thirdEnd)) {
+        return (language, pluralSliceUpper(bytes, nextStart, thirdEnd))
+      }
+    }
+  }
+  (language, "")
+}
+
+fun resolveCardinalRule(localeTag: &String): CardinalRuleId {
+  val (language, region) = extractPluralLanguageAndRegion(localeTag)
   if (
     language == "en" ||
       language == "de" ||
@@ -688,7 +791,10 @@ fun resolveCardinalRule(language: &String): CardinalRuleId {
   if (language == "it" || language == "ca") { return CardinalRuleId.It }
   if (language == "fr") { return CardinalRuleId.Fr }
   if (language == "hy" || language == "ff" || language == "kab") { return CardinalRuleId.Hy }
-  if (language == "pt") { return CardinalRuleId.Pt }
+  if (language == "pt") {
+    if (region == "PT") { return CardinalRuleId.PtPt }
+    return CardinalRuleId.Pt
+  }
   if (language == "es") { return CardinalRuleId.Es }
   if (language == "ru" || language == "uk") { return CardinalRuleId.Ru }
   if (language == "be") { return CardinalRuleId.Be }
@@ -706,7 +812,8 @@ fun resolveCardinalRule(language: &String): CardinalRuleId {
   CardinalRuleId.Other
 }
 
-fun resolveOrdinalRule(language: &String): OrdinalRuleId {
+fun resolveOrdinalRule(localeTag: &String): OrdinalRuleId {
+  val (language, _) = extractPluralLanguageAndRegion(localeTag)
   if (language == "en") { return OrdinalRuleId.En }
   if (
     language == "fr" ||
@@ -759,6 +866,7 @@ fun selectCardinal(language: &String, operands: &PluralOperands): PluralCategory
     CardinalRuleId.Ga -> cardinalGa(operands)
     CardinalRuleId.Ro -> cardinalRo(operands)
     CardinalRuleId.Mk -> cardinalMk(operands)
+    CardinalRuleId.PtPt -> cardinalPtPt(operands)
   }
 
 fun selectOrdinal(language: &String, operands: &PluralOperands): PluralCategory =
@@ -1356,3 +1464,33 @@ law ordinalFr_exact_iff(operands: PluralOperands):
       cases hi : (operands.integerDigits == (1 : UInt64)) <;>
       simp only [hpc, Bind.bind, Except.bind, Pure.pure, Except.pure,
         Bool.false_eq_true, ↓reduceIte] <;> rfl
+
+law cardinalPtPt_boundaries(value: U64):
+  (value != 0u64 || cardinalPtPt(pluralOperandsU64(value)) == PluralCategory.Other) &&
+  (value != 1u64 || cardinalPtPt(pluralOperandsU64(value)) == PluralCategory.One) &&
+  (
+    (value == 0u64 || value % 1_000_000u64 != 0u64) ||
+      cardinalPtPt(pluralOperandsU64(value)) == PluralCategory.Many
+  ) &&
+  (
+    (value == 1u64 || (value != 0u64 && value % 1_000_000u64 == 0u64)) ||
+      cardinalPtPt(pluralOperandsU64(value)) == PluralCategory.Other
+  )
+  proof by lean:
+    intro value
+    have hEq : ∀ a b : UInt64, (a = b) ↔ (a.toNat = b.toNat) := fun a b => by
+      rw [UInt64.eq_iff_toBitVec_eq, ← BitVec.toNat_inj, UInt64.toNat_toBitVec, UInt64.toNat_toBitVec]
+    have hpc : ∀ a b : PluralCategory, «Eq.eq$PluralCategory» a b = Except.ok (decide (a = b)) := by
+      intro a b; cases a <;> cases b <;> rfl
+    delta cardinalPtPt pluralOperandsU64
+    simp only [hpc, Bind.bind, Pure.pure, Except.bind, Except.pure, Except.ok.injEq,
+      bne_iff_ne, beq_iff_eq, decide_eq_true_eq, ge_iff_le, gt_iff_lt,
+      UInt64.le_iff_toNat_le, UInt64.lt_iff_toNat_lt, hEq,
+      UInt64.toNat_mod, UInt64.reduceToNat]
+    by_cases h0 : value.toNat = 0
+    · simp [hEq, UInt64.toNat_mod, UInt64.reduceToNat, h0]
+    · by_cases h1 : value.toNat = 1
+      · simp [hEq, UInt64.toNat_mod, UInt64.reduceToNat, h1]
+      · by_cases hm : value.toNat % 1000000 = 0
+        · simp [hEq, UInt64.toNat_mod, UInt64.reduceToNat, h0, h1, hm]
+        · simp [hEq, UInt64.toNat_mod, UInt64.reduceToNat, h0, h1, hm]
